@@ -22,7 +22,7 @@
 ## 已明确的产品要求
 
 1. 通过悬浮窗或全局快捷键调出工作台。
-2. 标题区域提供笔记管理和剪贴板两个入口。
+2. 标题区域提供笔记管理、文本编辑和剪贴板三个入口。
 3. 笔记以本地文件保存，使用 Markdown 展示。
 4. 左侧文件夹与笔记树支持新建等文件操作，右侧显示笔记。
 5. 每个笔记支持编辑模式和显示模式。
@@ -59,3 +59,11 @@
 - 独立交付为 `src-tauri/target/text-editor/release/shiye.exe` 与其 `bundle/nsis/拾页_0.1.0_x64-setup.exe`，版本 0.1.0，产物哈希见交付记录。实际结果及待验收项目集中记录在[文本编辑验证记录](changes/add-text-editor-module/verification.md)。
 
 本次尚未归档。资源预算须按[增量规格](changes/add-text-editor-module/specs/runtime-resources_delta.md)实测；首版历史性能延期、自启动真实登录／系统禁用／GUI 跨版本升级待验收，以及整理变更的规格归档依赖均保持原状态。
+
+## 文件打开、剪贴板历史及安装自启动（2026-12-17）
+
+[improve-file-opening-clipboard-and-autostart](archive/2026-12-17-improve-file-opening-clipboard-and-autostart/proposal.md) 已于 2026-12-17 按用户要求提前归档。笔记管理可引用库外原件，资源管理器交给拾页的 Markdown 文件进入笔记管理，其他类型交给文本编辑。可将右键打开的原件直接加入侧栏，正文中的本地文件链接支持单独授权，图片、PDF 等按系统默认程序打开。首次交互安装默认勾选开机自启动，升级保留旧选择。桌面宿主从启动起在内存中保留最近 20 条剪贴板文本，隐藏主窗口后继续记录，完全退出清空。
+
+六份[正式规格](specs/)已合并本次变更。归档复检通过 274 项前端单测、126 项浏览器测试、105 项 Rust 测试和 11 项安装器检查。详见[验证记录](archive/2026-12-17-improve-file-opening-clipboard-and-autostart/verification.md)。任务 5.3 与默认查看器的实测由用户后续完成，见[实机待验收清单](archive/2026-12-17-improve-file-opening-clipboard-and-autostart/pending-acceptance.md)。
+
+另四项变更未归档。后续合并文件夹整理、单篇笔记整理、登录自启和文本编辑时，按[合并顺序复核](archive/2026-12-17-improve-file-opening-clipboard-and-autostart/proposal.md)保留已更新的文件授权、交互安装默认值和后台监听规则。原有性能和验收记录保持不变。
