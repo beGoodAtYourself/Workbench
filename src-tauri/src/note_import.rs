@@ -1,218 +1,379 @@
-use crate::files::{validate_name, Fault, Result, Workspace};
-use std::{
-    fs,
-    io::{Read, Write},
-    path::Path,
+use crate::{
+    files::{validate_name, Fault, Note, Result, Workspace},
+    settings::{AppState, Settings},
+    text_files::{self, display_path, ordinary_path, path_key, Identity},
 };
+use serde::{Deserialize, Serialize};
+use std::path::{Path, PathBuf};
 
-const MAX_NOTE_BYTES: u64 = 64 * 1024 * 1024;
+const PREFIX: &str = "external:";
 
-impl Workspace {
-    /// 将用户选择的 Markdown 原样复制到笔记目录，同名时递增编号且不覆盖已有项目。
-    pub fn import_markdown(&self, parent: &str, source: &Path) -> Result<String> {
-        let name = source
+#[derive(Clone, Debug, Serialize, Deserialize)]
+pub struct Reference {
+    pub path: String,
+    pub location: String,
+    identity: Identity,
+}
+
+pub fn external(path: &str) -> bool {
+    path.starts_with(PREFIX)
+}
+
+pub fn missing(error: Fault, location: &str) -> Fault {
+    if error.code == "missing" {
+        return Fault::new("missing", format!("文件不存在：{location}"));
+    }
+    error
+}
+
+impl Settings {
+    fn reference(&self, path: &str) -> Option<&Reference> {
+        self.references
+            .iter()
+            .chain(&self.session_notes)
+            .chain(&self.temporary_notes)
+            .find(|item| item.path == path)
+    }
+
+    /// 只从经过宿主验证的引用恢复活动窗格，普通快照不能授予文件权限。
+    pub fn remember_session(&mut self, mut snapshot: crate::settings::Snapshot) {
+        snapshot
+            .panes
+            .retain(|pane| !external(&pane.path) || self.reference(&pane.path).is_some());
+        self.session_notes = snapshot
+            .panes
+            .iter()
+            .filter_map(|pane| {
+                let item = self.reference(&pane.path)?;
+                if self.references.iter().any(|entry| entry.path == item.path) {
+                    return None;
+                }
+                Some(item.clone())
+            })
+            .collect();
+        self.temporary_notes
+            .retain(|item| !snapshot.panes.iter().any(|pane| pane.path == item.path));
+        self.session = snapshot;
+    }
+
+    /// 原生选择器、系统打开入口和经用户确认的链接可签发单文件授权。
+    pub fn select_markdown(&mut self, selected: &Path) -> Result<Reference> {
+        self.select_checked(selected, None)
+    }
+
+    pub fn select_checked(
+        &mut self,
+        selected: &Path,
+        expected: Option<&Identity>,
+    ) -> Result<Reference> {
+        let full =
+            ordinary_path(selected, true).map_err(|e| missing(e, &display_path(selected)))?;
+        let name = full
             .file_name()
-            .and_then(|value| value.to_str())
-            .ok_or_else(|| Fault::new("name", "无法读取文件名，请重命名后重试。"))?;
+            .and_then(|s| s.to_str())
+            .ok_or_else(|| Fault::new("name", "文件名无法识别。"))?;
         validate_name(name)?;
-        if !name.to_lowercase().ends_with(".md") {
-            return Err(Fault::new("type", "请选择 Markdown（.md）文件。"));
+        if !name.to_lowercase().ends_with(".md") || name.to_lowercase().starts_with(".shiye-") {
+            return Err(Fault::new("type", "请选择普通 Markdown（.md）文件。"));
         }
-        if name.to_lowercase().starts_with(".shiye-") {
+        let location = display_path(&full);
+        let identity = text_files::identity(&full)?;
+        if expected.is_some_and(|id| *id != identity) {
             return Err(Fault::new(
-                "name",
-                "文件名使用了内部保留前缀，请重命名后导入。",
+                "authorization",
+                "链接目标已被替换，请重新确认。",
             ));
         }
-
-        let directory = self.resolve(parent)?;
-        if !directory.is_dir() {
-            return Err(Fault::new("directory", "请选择笔记文件夹。"));
+        if let Some(ws) = self
+            .root
+            .as_ref()
+            .and_then(|root| Workspace::new(Path::new(root)).ok())
+        {
+            if full.starts_with(&ws.root) {
+                let path = ws.rel(&full);
+                ws.resolve(&path)?;
+                return Ok(Reference {
+                    path,
+                    location,
+                    identity,
+                });
+            }
         }
-        let file = fs::File::open(source)?;
-        let metadata = file.metadata()?;
-        if !metadata.is_file() {
-            return Err(Fault::new("type", "请选择 Markdown 文件，不能导入文件夹。"));
-        }
-        if metadata.len() > MAX_NOTE_BYTES {
-            return Err(Fault::new("large-limit", "笔记超过 64 MiB，无法导入。"));
+        if let Some(item) = self
+            .references
+            .iter()
+            .chain(&self.session_notes)
+            .chain(&self.temporary_notes)
+            .find(|item| {
+                item.identity == identity && path_key(Path::new(&item.location)) == path_key(&full)
+            })
+        {
+            return Ok(item.clone());
         }
 
-        let mut bytes = Vec::new();
-        file.take(MAX_NOTE_BYTES + 1).read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_NOTE_BYTES {
-            return Err(Fault::new("large-limit", "笔记超过 64 MiB，无法导入。"));
+        let path = format!("{PREFIX}{}/{name}", crate::text_session::nonce());
+        let item = Reference {
+            path,
+            location,
+            identity,
+        };
+        self.temporary_notes
+            .retain(|old| self.session.panes.iter().any(|pane| pane.path == old.path));
+        self.temporary_notes.push(item.clone());
+        Ok(item)
+    }
+
+    pub fn set_reference(&mut self, path: &str, keep: bool) -> Result<()> {
+        let item = self
+            .reference(path)
+            .cloned()
+            .ok_or_else(|| Fault::new("authorization", "请重新选择原文件。"))?;
+        if keep {
+            self.note_source(path)?;
+            self.references.retain(|old| {
+                old.identity != item.identity && !old.location.eq_ignore_ascii_case(&item.location)
+            });
+            self.temporary_notes.retain(|old| old.path != path);
+            self.session_notes.retain(|old| old.path != path);
+            self.references.push(item);
+        } else {
+            self.references.retain(|old| old.path != path);
+            if self.session.panes.iter().any(|pane| pane.path == path) {
+                self.session_notes.retain(|old| old.path != path);
+                self.session_notes.push(item);
+            } else if !self.temporary_notes.iter().any(|old| old.path == path) {
+                self.temporary_notes.push(item);
+            }
         }
-        std::str::from_utf8(&bytes)
-            .map_err(|_| Fault::new("encoding", "文件不是有效 UTF-8；请先转换编码后再导入。"))?;
+        Ok(())
+    }
 
-        // 先完整写入临时文件，再以禁止覆盖的方式提交，失败时自动清理临时文件。
-        let mut temporary = tempfile::Builder::new()
-            .prefix(".shiye-import-")
-            .tempfile_in(&directory)?;
-        temporary.write_all(&bytes)?;
-        temporary.as_file().sync_all()?;
-        drop(bytes);
+    pub fn note_source(&self, path: &str) -> Result<Source> {
+        if !external(path) {
+            let root = self
+                .root
+                .as_deref()
+                .ok_or_else(|| Fault::new("workspace", "请先选择本地笔记文件夹。"))?;
+            let ws = Workspace::new(Path::new(root))?;
+            let full = ws.resolve(path)?;
+            let relative = ws.rel(&full);
+            return Ok(Source {
+                ws,
+                full,
+                relative,
+                reference: None,
+            });
+        }
+        let item = self
+            .reference(path)
+            .ok_or_else(|| Fault::new("authorization", "外部笔记授权失效，请重新添加。"))?;
+        let full = ordinary_path(Path::new(&item.location), true)
+            .map_err(|e| missing(e, &item.location))?;
+        let identity = text_files::identity(&full)?;
+        if identity != item.identity {
+            return Err(Fault::new(
+                "authorization",
+                "原文件已被替换，请重新选择文件。",
+            ));
+        }
+        let ws = Workspace::new(full.parent().unwrap())?;
+        let relative = ws.rel(&full);
+        Ok(Source {
+            ws,
+            full,
+            relative,
+            reference: Some(item.clone()),
+        })
+    }
+}
 
-        for index in 0..10_000 {
-            let candidate = if index == 0 {
-                name.to_owned()
+/// 临时工作区仅用于复用指定原件的编码、版本与原子写入逻辑，不向前端提供其目录。
+pub struct Source {
+    ws: Workspace,
+    pub full: PathBuf,
+    relative: String,
+    reference: Option<Reference>,
+}
+
+impl Source {
+    pub fn read(&self, allow_large: bool) -> Result<Note> {
+        let Some(item) = &self.reference else {
+            return self.ws.read(&self.relative, allow_large);
+        };
+        let mut note = self
+            .ws
+            .read_checked(&self.relative, allow_large, Some(&item.identity))?;
+        note.path = item.path.clone();
+        Ok(note)
+    }
+
+    pub fn save(&self, text: &str, expected: &str) -> Result<(String, Option<Identity>)> {
+        match &self.reference {
+            Some(item) => {
+                self.ws
+                    .save_checked(&self.relative, text, expected, Some(&item.identity))
+            }
+            None => self
+                .ws
+                .save(&self.relative, text, expected)
+                .map(|version| (version, None)),
+        }
+    }
+}
+
+impl AppState {
+    pub fn select_markdown(&self, path: &Path) -> Result<Reference> {
+        let _guard = self.io.lock().unwrap();
+        self.settings.lock().unwrap().select_markdown(path)
+    }
+
+    /// 原子替换会改变 Windows 文件标识，只接受本次写入所创建文件的标识。
+    pub fn update_note_identity(&self, path: &str, identity: Identity) -> Result<()> {
+        {
+            let mut settings = self.settings.lock().unwrap();
+            if let Some(item) = settings
+                .temporary_notes
+                .iter_mut()
+                .find(|item| item.path == path)
+            {
+                item.identity = identity;
+                return Ok(());
+            }
+            let item = settings
+                .references
+                .iter_mut()
+                .find(|item| item.path == path);
+            if let Some(item) = item {
+                item.identity = identity;
+            } else if let Some(item) = settings
+                .session_notes
+                .iter_mut()
+                .find(|item| item.path == path)
+            {
+                item.identity = identity;
             } else {
-                format!(
-                    "{} ({index}){}",
-                    &name[..name.len() - 3],
-                    &name[name.len() - 3..]
-                )
-            };
-            validate_name(&candidate)?;
-            let target = directory.join(candidate);
-            if fs::symlink_metadata(&target).is_ok() {
-                continue;
-            }
-
-            // 即使其他程序在检查后创建同名项目，提交也不会替换它。
-            match temporary.persist_noclobber(&target) {
-                Ok(_) => return Ok(self.rel(&target)),
-                Err(error)
-                    if error.error.kind() == std::io::ErrorKind::AlreadyExists
-                        || fs::symlink_metadata(&target).is_ok() =>
-                {
-                    temporary = error.file;
-                }
-                Err(error) => return Err(error.error.into()),
+                return Err(Fault::new(
+                    "authorization",
+                    "原文件已写入，请重新添加以恢复引用。",
+                ));
             }
         }
-        Err(Fault::new("exists", "同名文件过多，请重命名后再导入。"))
+        self.change(|_| {})?;
+        Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     #[test]
-    fn imports_into_selected_directory_preserving_source_bytes() {
-        let root = tempfile::tempdir().unwrap();
-        let source = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(root.path()).unwrap();
-        ws.create("", "资料", true).unwrap();
-        let input = source.path().join("测试.MD");
-        let bytes = "\u{feff}# 中文标题\r\n\r\n正文\r\n".as_bytes();
-        fs::write(&input, bytes).unwrap();
-
-        let imported = ws.import_markdown("资料", &input).unwrap();
-
-        assert_eq!(imported, "资料/测试.MD");
-        assert_eq!(fs::read(ws.resolve(&imported).unwrap()).unwrap(), bytes);
-        assert_eq!(fs::read(&input).unwrap(), bytes);
+    fn opens_original_without_copy_and_keeps_identity_across_restart() {
+        let base = tempfile::tempdir().unwrap();
+        let root = base.path().join("笔记库");
+        fs::create_dir(&root).unwrap();
+        let original = base.path().join("原 件.MD");
+        let local = root.join("原 件.MD");
+        fs::write(&local, "库内").unwrap();
+        fs::write(&original, "\u{feff}外部\r\n").unwrap();
+        let mut settings = Settings {
+            root: Some(display_path(&root)),
+            ..Settings::default()
+        };
+        assert_eq!(settings.select_markdown(&local).unwrap().path, "原 件.MD");
+        let path = settings.select_markdown(&original).unwrap().path;
+        assert!(external(&path));
+        settings.set_reference(&path, true).unwrap();
+        assert_eq!(settings.select_markdown(&original).unwrap().path, path);
+        assert_eq!(settings.references.len(), 1);
+        let source = settings.note_source(&path).unwrap();
+        let note = source.read(false).unwrap();
+        assert_eq!(note.text, "外部\n");
+        let (_, id) = source.save("新正文\n", &note.version).unwrap();
+        settings.references[0].identity = id.unwrap();
+        let mut restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
         assert_eq!(
-            ws.read(&imported, false).unwrap().text,
-            "# 中文标题\n\n正文\n"
+            restored
+                .note_source(&path)
+                .unwrap()
+                .read(false)
+                .unwrap()
+                .text,
+            "新正文\n"
         );
-        assert_eq!(ws.list("资料").unwrap().len(), 1);
+        assert_eq!(fs::read_to_string(&original).unwrap(), "\u{feff}新正文\r\n");
+        assert_eq!(fs::read_to_string(local).unwrap(), "库内");
+        assert_eq!(fs::read_dir(root).unwrap().count(), 1);
+        restored.set_reference(&path, false).unwrap();
+        assert!(restored.references.is_empty());
+        assert!(original.exists());
     }
 
     #[test]
-    fn collisions_with_files_folders_and_source_create_numbered_copies() {
-        let root = tempfile::tempdir().unwrap();
-        let source = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(root.path()).unwrap();
-        let input = source.path().join("note.md");
-        fs::write(&input, "导入正文").unwrap();
-        fs::write(root.path().join("NOTE.MD"), "保留正文").unwrap();
-        fs::create_dir(root.path().join("note (1).md")).unwrap();
-
-        assert_eq!(ws.import_markdown("", &input).unwrap(), "note (2).md");
-        let copied = root.path().join("note (2).md");
-        assert_eq!(ws.import_markdown("", &copied).unwrap(), "note (2) (1).md");
+    fn unpinned_shell_note_recovers_only_while_in_the_snapshot() {
+        use crate::settings::{PaneRecord, Snapshot};
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("系统打开.md");
+        fs::write(&file, "原始内容").unwrap();
+        let mut settings = Settings::default();
+        let target = settings.select_markdown(&file).unwrap();
+        settings.remember_session(Snapshot {
+            panes: vec![
+                PaneRecord {
+                    path: target.path.clone(),
+                    ..Default::default()
+                },
+                PaneRecord {
+                    path: "external:forged/x.md".into(),
+                    ..Default::default()
+                },
+            ],
+            ..Default::default()
+        });
+        let mut restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(restored.references.is_empty());
+        assert_eq!(restored.session.panes.len(), 1);
         assert_eq!(
-            fs::read_to_string(root.path().join("NOTE.MD")).unwrap(),
-            "保留正文"
+            restored
+                .note_source(&target.path)
+                .unwrap()
+                .read(false)
+                .unwrap()
+                .text,
+            "原始内容"
         );
-        assert_eq!(fs::read_to_string(input).unwrap(), "导入正文");
-        assert!(root.path().join("note (1).md").is_dir());
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 4);
+        restored.remember_session(Snapshot::default());
+        assert!(restored.note_source(&target.path).is_err());
     }
 
     #[test]
-    fn concurrent_imports_do_not_overwrite_each_other() {
-        let root = tempfile::tempdir().unwrap();
-        let source = tempfile::tempdir().unwrap();
-        let input = source.path().join("并发.md");
-        fs::write(&input, "完整正文").unwrap();
-        let workers: Vec<_> = (0..8)
-            .map(|_| {
-                let directory = root.path().to_owned();
-                let input = input.clone();
-                std::thread::spawn(move || {
-                    Workspace::new(&directory)
-                        .unwrap()
-                        .import_markdown("", &input)
-                        .unwrap()
-                })
-            })
-            .collect();
-        let paths: std::collections::HashSet<_> = workers
-            .into_iter()
-            .map(|worker| worker.join().unwrap())
-            .collect();
-
-        assert_eq!(paths.len(), 8);
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 8);
-        for path in paths {
-            assert_eq!(
-                fs::read_to_string(root.path().join(path)).unwrap(),
-                "完整正文"
-            );
-        }
-    }
-
-    #[test]
-    fn invalid_sources_leave_destination_unchanged() {
-        let root = tempfile::tempdir().unwrap();
-        let source = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(root.path()).unwrap();
-        for (name, bytes, code) in [
-            ("wrong.txt", b"text".as_slice(), "type"),
-            ("bad.md", b"\xff\xfe\x00".as_slice(), "encoding"),
-            (".shiye-hidden.md", b"text".as_slice(), "name"),
-        ] {
-            let input = source.path().join(name);
-            fs::write(&input, bytes).unwrap();
-            assert_eq!(ws.import_markdown("", &input).unwrap_err().code, code);
-            assert_eq!(fs::read(&input).unwrap(), bytes);
-        }
-        let large = source.path().join("large.md");
-        fs::File::create(&large)
-            .unwrap()
-            .set_len(MAX_NOTE_BYTES + 1)
-            .unwrap();
+    fn no_workspace_missing_file_forged_path_and_replacement() {
+        let base = tempfile::tempdir().unwrap();
+        let file = base.path().join("笔记.md");
+        fs::write(&file, "A").unwrap();
+        let mut settings: Settings = serde_json::from_str("{}").unwrap();
+        let item = settings.select_markdown(&file).unwrap();
+        assert!(settings.note_source("external:fake/笔记.md").is_err());
+        assert!(settings.note_source(&item.location).is_err());
+        let restored: Settings =
+            serde_json::from_slice(&serde_json::to_vec(&settings).unwrap()).unwrap();
+        assert!(restored.note_source(&item.path).is_err());
+        settings.set_reference(&item.path, true).unwrap();
+        let original = settings.note_source(&item.path).unwrap();
+        let note = original.read(false).unwrap();
+        fs::rename(&file, base.path().join("moved.md")).unwrap();
         assert_eq!(
-            ws.import_markdown("", &large).unwrap_err().code,
-            "large-limit"
+            settings.note_source(&item.path).err().unwrap().code,
+            "missing"
         );
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
-    }
-
-    #[test]
-    fn invalid_destination_and_locked_source_leave_no_partial_files() {
-        use std::os::windows::fs::OpenOptionsExt;
-
-        let root = tempfile::tempdir().unwrap();
-        let source = tempfile::tempdir().unwrap();
-        let ws = Workspace::new(root.path()).unwrap();
-        let input = source.path().join("note.md");
-        fs::write(&input, "正文").unwrap();
-        assert!(ws.import_markdown("../outside", &input).is_err());
-        assert!(ws.import_markdown("missing", &input).is_err());
-        let lock = fs::OpenOptions::new()
-            .read(true)
-            .share_mode(0)
-            .open(&input)
-            .unwrap();
-        assert!(ws.import_markdown("", &input).is_err());
-        assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
-        drop(lock);
-        assert_eq!(fs::read_to_string(input).unwrap(), "正文");
+        assert!(original.save("B", &note.version).is_err());
+        assert!(!file.exists());
+        fs::write(&file, "A").unwrap();
+        assert!(settings.note_source(&item.path).is_err());
+        assert!(original.save("B", &note.version).is_err());
+        assert_eq!(fs::read_to_string(file).unwrap(), "A");
     }
 }

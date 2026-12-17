@@ -8,7 +8,33 @@ describe('portable Markdown links',()=>{
  it('preserves literal percent encodings without decoding twice',()=>expect(resolveLink('A.md','notes/a%2523b.md')).toEqual({kind:'note',path:'notes/a%23b.md',fragment:''}));
  it('resolves fragments after the file path',()=>expect(resolveLink('项目/A.md','../B.md#%E5%86%85%E5%AE%B9')).toEqual({kind:'note',path:'B.md',fragment:'内容'}));
  it('resolves self fragments without replacing documents',()=>expect(resolveLink('A.md','#标题')).toEqual({kind:'note',path:'A.md',fragment:'标题'}));
- it.each(['../x.md','C:/x.md','%2fetc/x.md','javascript:alert(1)','//host/x.md','https://bad.test/a.png/../x'])('rejects unsafe/non-note destination %s',path=>{if(!path.startsWith('https:'))expect(()=>resolveLink('A.md',path)).toThrow();else expect(resolveLink('A.md',path).kind).toBe('external');});
+ it.each(['%2fetc/x.md','javascript:alert(1)','//host/x.md','https://bad.test/a.png/../x'])('rejects unsafe/non-note destination %s',path=>{if(!path.startsWith('https:'))expect(()=>resolveLink('A.md',path)).toThrow();else expect(resolveLink('A.md',path).kind).toBe('external');});
  it('does not permit external image loads',()=>{expect(()=>resolveImage('A.md','https://host/image.png')).toThrow();expect(()=>resolveImage('A.md','../image.png')).toThrow();});
  it('normalizes relative folders and Unicode headings',()=>{expect(normalize('a/../b/C.md')).toBe('b/C.md');expect(slug(' 第一个 标题！ ')).toBe('第一个-标题');});
 });
+
+it('外部笔记只向宿主提出打开请求，不直接读取相邻文件', () => {
+ const path = 'external:grant/A.md';
+ expect(() => resolveImage(path, 'image.png')).toThrow();
+ expect(resolveLink(path, 'B.md')).toEqual({kind: 'local', target: 'B.md', fragment: ''});
+ expect(resolveLink(path, '#标题')).toMatchObject({path, fragment: '标题'});
+ expect(resolveLink(path, 'https://example.com').kind).toBe('external');
+});
+
+it.each([
+  ['../x.md', '../x.md', ''],
+  ['D:/中文%20目录/B.MD#标题', 'D:/中文 目录/B.MD', '标题'],
+  ['file:///C:/文档/预算%23甲.pdf', 'C:/文档/预算#甲.pdf', ''],
+  ['C:\\笔记\\附件.png', 'C:/笔记/附件.png', ''],
+  ['实验%2520记录.log', '实验%20记录.log', ''],
+  ['README', 'README', '']
+])('本地链接 %s 需要宿主授权', (href, target, fragment) => {
+  expect(resolveLink('原件.md', href)).toEqual({kind: 'local', target, fragment});
+});
+
+it.each(['file://host/x.pdf', 'external:fake/x.md', '%5C%5Cserver/a', 'a.txt%3Astream', 'data:text/html', 'x%0ay'])(
+  '拒绝特殊协议或非本机路径 %s',
+  href => {
+    expect(() => resolveLink('external:test/原件.md', href)).toThrow();
+  }
+);

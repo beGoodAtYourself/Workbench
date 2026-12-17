@@ -133,7 +133,7 @@ pub fn hide(app: &tauri::AppHandle) -> Result<()> {
                 ])
             })?;
         }
-        native::watch(false)?;
+        native::clipboard_view(false)?;
         window
             .hide()
             .map_err(|e| Fault::new("window", e.to_string()))?;
@@ -269,7 +269,9 @@ pub fn run() {
             commands::read_note,
             commands::save_note,
             commands::create_entry,
-            commands::import_markdown,
+            commands::pick_markdown,
+            commands::set_note_reference,
+            commands::save_note_copy,
             commands::rename_entry,
             commands::recycle_entry,
             commands::read_image,
@@ -278,13 +280,17 @@ pub fn run() {
             commands::hide_window,
             commands::exit_app,
             commands::read_clipboard,
+            commands::clipboard_history,
+            commands::clipboard_entry,
             commands::watch_clipboard,
             commands::open_external,
+            commands::open_local_link,
             commands::frontend_ready,
             commands::profile_unload,
             commands::text_open,
             commands::text_open_dropped,
-            commands::text_open_launch,
+            commands::open_next_file,
+            commands::prepare_note_transfer,
             commands::text_read,
             commands::text_save,
             commands::text_save_as,
@@ -317,6 +323,14 @@ pub fn run() {
                 });
             }
             native::create(app.handle().clone());
+            if let Err(error) = native::start_history() {
+                let state = app.state::<AppState>();
+                let mut settings = state.settings.lock().unwrap();
+                settings.startup_error = Some(match settings.startup_error.take() {
+                    Some(previous) => format!("{previous} {}", error.message),
+                    None => error.message,
+                });
+            }
             idle_worker(app.handle().clone());
             tray(app.handle())?;
             if show_on_start {
@@ -327,6 +341,9 @@ pub fn run() {
         .build(tauri::generate_context!())
         .expect("无法启动拾页")
         .run(|_, event| {
+            if let tauri::RunEvent::Exit = event {
+                native::stop_history();
+            }
             if let tauri::RunEvent::ExitRequested { api, code, .. } = event {
                 if code.is_none() {
                     api.prevent_exit();

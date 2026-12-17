@@ -1,6 +1,6 @@
 import {Marked} from 'marked';
 import DOMPurify from 'dompurify';
-import {resolveImage,slug} from './paths';
+import {resolveImage, resolveLink, slug} from './paths';
 import type {Repository} from './types';
 export function escape(text:string){return text.replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]!));}
 const parser=new Marked({gfm:true,breaks:true,renderer:{
@@ -57,7 +57,32 @@ export function preview(host:HTMLElement,text:string,path:string,repo:Repository
    if(!item.isIntersecting){if(el.querySelector('img')){el.replaceChildren(document.createTextNode(el.getAttribute('aria-label')||'本地图片'));const i=loaded.indexOf(el);if(i>=0)loaded.splice(i,1);}continue;}
    if(pending.has(el)||el.querySelector('img'))continue;
    let imagePath:string;
-   try{imagePath=resolveImage(path,el.dataset.image!);}catch{el.textContent='远程或库外图片 · '+(el.getAttribute('aria-label')||'');observer.unobserve(el);continue;}
+   try {
+    imagePath = resolveImage(path, el.dataset.image!);
+   } catch {
+    const href = el.dataset.image!;
+    const label = el.getAttribute('aria-label') || '图片';
+    observer.unobserve(el);
+    el.textContent = '远程或库外图片 · ' + label;
+    if (el.closest('a')) {
+     continue;
+    }
+    try {
+     if (resolveLink(path, href).kind === 'local') {
+      const button = document.createElement('button');
+      button.type = 'button';
+      button.textContent = '打开图片 · ' + label;
+      button.title = href;
+      button.onclick = () => link(href);
+      el.removeAttribute('role');
+      el.removeAttribute('aria-label');
+      el.replaceChildren(button);
+     }
+    } catch {
+     // 无效链接使用占位文字，不读取文件或请求授权。
+    }
+    continue;
+   }
    pending.add(el);
    void repo.image(imagePath).then(url=>{
     if(disposed)return;

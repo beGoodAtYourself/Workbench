@@ -17,7 +17,7 @@ const META_LIMIT: usize = 128 * 1024;
 const BODY_LIMIT: u64 = 64 * 1024 * 1024;
 const DISK_LIMIT: u64 = 128 * 1024 * 1024;
 static SEQUENCE: AtomicU64 = AtomicU64::new(1);
-fn nonce() -> String {
+pub(crate) fn nonce() -> String {
     format!(
         "{:x}-{:x}-{:x}",
         std::process::id(),
@@ -529,6 +529,17 @@ impl TextStore {
         }
         Ok(())
     }
+    pub fn active_note(&self, id: &str, path: &Path, identity: &Identity) -> bool {
+        self.notes
+            .iter()
+            .any(|note| note.relative == id && note.path == path && note.identity == *identity)
+    }
+
+    pub fn active_file(&self, id: &str) -> Option<(PathBuf, Identity)> {
+        let grant = self.grants.get(id)?;
+        Some((grant.path.clone(), grant.identity.clone()))
+    }
+
     pub fn clear_notes(&mut self) {
         self.notes.clear();
     }
@@ -585,7 +596,7 @@ impl TextStore {
         }
         Ok(())
     }
-    /// 仅接收宿主原生选择对话框、文件拖放或隔离测试提供的路径。
+    /// 仅接收宿主已授权的具体文件。
     pub fn open_selected(&mut self, path: &Path) -> Result<std::result::Result<TextFile, String>> {
         self.open_selected_with_encoding(path, None)
     }
@@ -594,9 +605,24 @@ impl TextStore {
         path: &Path,
         encoding: Option<Encoding>,
     ) -> Result<std::result::Result<TextFile, String>> {
+        self.open_checked(path, encoding, None)
+    }
+
+    pub fn open_checked(
+        &mut self,
+        path: &Path,
+        encoding: Option<Encoding>,
+        expected: Option<&Identity>,
+    ) -> Result<std::result::Result<TextFile, String>> {
         self.writable()?;
         let path = text_files::ordinary_path(path, true)?;
         let identity = text_files::identity(&path)?;
+        if expected.is_some_and(|id| *id != identity) {
+            return Err(Fault::new(
+                "authorization",
+                "链接目标已被替换，请重新确认。",
+            ));
+        }
         if let Some(note) = self.owning_note(&path, &identity) {
             return Ok(Err(note));
         }

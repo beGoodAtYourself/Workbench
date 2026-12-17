@@ -1,11 +1,11 @@
 import {expect, test, type Page} from '@playwright/test';
 
-async function importMarkdown(page: Page, name: string, content: string | Buffer, menu = false) {
+async function addMarkdown(page: Page, name: string, content: string | Buffer, menu = false) {
   const selection = page.waitForEvent('filechooser');
   if (menu) {
-    await page.locator('.context-menu').getByRole('button', {name: '导入 Markdown', exact: true}).click();
+    await page.locator('.context-menu').getByRole('button', {name: '添加笔记', exact: true}).click();
   } else {
-    await page.getByRole('button', {name: '导入 Markdown', exact: true}).click();
+    await page.getByRole('button', {name: '添加笔记', exact: true}).click();
   }
   const chooser = await selection;
   expect(chooser.isMultiple()).toBe(false);
@@ -22,43 +22,56 @@ test.beforeEach(async ({page}) => {
   await expect(page.locator('.note-pane')).toHaveCount(1);
 });
 
-test('imports at the root, opens the note and restores it after reloading', async ({page}) => {
-  await page.locator('#workspace-name').click();
-  await importMarkdown(page, '外部笔记.md', '\uFEFF# 导入标题\r\n\r\n保留中文正文\r\n');
-  const entry = page.locator('.tree-row[title="外部笔记.md"]');
+test('外部笔记使用侧栏引用，重启后显示原件修改，移除不删除原件', async ({page}) => {
+  await addMarkdown(page, '外部笔记.md', '\uFEFF# 标题\r\n\r\n保留中文正文\r\n');
+  const entry = page.getByRole('button', {name: '打开 外部笔记.md'});
   await expect(entry).toBeVisible();
-  await expect(entry).toHaveAttribute('aria-selected', 'true');
+  await expect(entry).toHaveAttribute('aria-pressed', 'true');
   await expect(page.locator('.article')).toContainText('保留中文正文');
   await expect(page.locator('.note-title strong')).toHaveText('外部笔记');
-  await expect(page.locator('#toast')).toContainText('已导入“外部笔记.md”');
-  await expect.poll(() => page.evaluate(() => {
-    const settings = JSON.parse(localStorage.getItem('shiye-demo-settings') || 'null');
-    return settings?.session.panes[0]?.path;
-  })).toBe('外部笔记.md');
+  await expect(page.locator('#tree')).not.toContainText('外部笔记');
+  await page.getByRole('button', {name: '编辑模式', exact: true}).click();
+  await page.locator('.cm-content').fill('更新原件');
+  await page.keyboard.press('Control+s');
+  const original = () => page.evaluate(() => localStorage.getItem('shiye-demo-external:demo/外部笔记.md'));
+  await expect.poll(original).toBe('更新原件');
   await page.reload();
-  await expect(page.locator('.article')).toContainText('保留中文正文');
-
-  for (const width of [1280, 900]) {
-    await page.setViewportSize({width, height: 850});
-    const button = page.locator('#import-markdown');
-    await expect(button).toBeVisible();
-    expect(await button.evaluate(element => element.scrollWidth <= element.clientWidth)).toBe(true);
-    await page.screenshot({path: '.qa/note-import/interface-' + width + '.png'});
-  }
+  await expect(entry).toBeVisible();
+  await expect(page.locator('.note-content')).toContainText('更新原件');
+  await page.getByRole('button', {name: '移除引用 外部笔记.md'}).click();
+  await expect(entry).toHaveCount(0);
+  expect(await original()).toBe('更新原件');
+  await page.reload();
+  await expect(entry).toHaveCount(0);
 });
 
-test('imports into the selected folder and numbers collisions without replacing existing notes', async ({page}) => {
+test('右键和更多操作添加同名笔记时库内文件不变，重复添加不产生副本', async ({page}) => {
   await page.locator('.tree-row[title="灵感"]').click({button: 'right'});
-  await importMarkdown(page, '灵感收集.md', '# 新导入的正文', true);
-  const entry = page.locator('.tree-row[title="灵感/灵感收集 (1).md"]');
-  await expect(entry).toBeVisible();
-  await expect(entry).toHaveAttribute('aria-selected', 'true');
-  await expect(page.locator('.article')).toContainText('新导入的正文');
-  await importMarkdown(page, '灵感收集.md', '# 第二次导入');
-  await expect(page.locator('.tree-row[title="灵感/灵感收集 (2).md"]')).toBeVisible();
+  await addMarkdown(page, '灵感收集.md', '# 外部正文', true);
+  await expect(page.locator('.article')).toContainText('外部正文');
+  await page.locator('#more').click();
+  await addMarkdown(page, '灵感收集.md', '# 外部正文', true);
+  await expect(page.locator('.reference-row')).toHaveCount(1);
+  await page.locator('.tree-row[title="灵感"]').click();
   await page.locator('.tree-row[title="灵感/灵感收集.md"]').click();
   await expect(page.locator('.article')).toContainText('零散的想法');
-  await expect(page.locator('.article')).not.toContainText('新导入的正文');
+  await expect(page.locator('#tree')).not.toContainText('(1)');
+});
+
+test('文件移走时显示路径，保留当前窗格和原引用', async ({page}) => {
+  await addMarkdown(page, '失效.md', '# 外部原稿');
+  await expect(page.locator('.article')).toContainText('外部原稿');
+  await page.locator('.tree-row[title="欢迎使用拾页.md"]').click();
+  await expect(page.locator('.article')).toContainText('给思绪');
+  await page.evaluate(() => localStorage.removeItem('shiye-demo-external:demo/失效.md'));
+  const reference = page.getByRole('button', {name: '打开 失效.md'});
+  await reference.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog).toContainText('文件不存在');
+  await expect(dialog).toContainText('失效.md');
+  await dialog.getByRole('button', {name: '关闭'}).click();
+  await expect(page.locator('.article')).toContainText('给思绪');
+  await expect(reference).toBeVisible();
 });
 
 test('cancelling selection keeps the note and releases the busy state', async ({page}) => {
@@ -77,9 +90,9 @@ test('cancelling selection keeps the note and releases the busy state', async ({
 
 test('rejects unsupported extensions and invalid UTF-8 without adding files', async ({page}) => {
   const before = await page.locator('.article').textContent();
-  await importMarkdown(page, '错误.txt', '正文');
+  await addMarkdown(page, '错误.txt', '正文');
   await expect(page.locator('#toast')).toContainText('请选择 Markdown');
-  await importMarkdown(page, '乱码.md', Buffer.from([0xff, 0xfe, 0x00]));
+  await addMarkdown(page, '乱码.md', Buffer.from([0xff, 0xfe, 0x00]));
   await expect(page.locator('#toast')).toContainText('不是有效 UTF-8');
   await expect(page.locator('.tree-row[title="乱码.md"]')).toHaveCount(0);
   expect(await page.locator('.article').textContent()).toBe(before);
@@ -88,23 +101,17 @@ test('rejects unsupported extensions and invalid UTF-8 without adding files', as
 test('saves current edits before opening an imported note', async ({page}) => {
   await page.getByRole('button', {name: '编辑模式', exact: true}).click();
   await page.locator('.cm-content').fill('导入前的未保存修改');
-  await importMarkdown(page, '后续笔记.md', '# 新页面');
+  await addMarkdown(page, '后续笔记.md', '# 新页面');
   await expect(page.locator('.article')).toContainText('新页面');
   await page.locator('.tree-row[title="欢迎使用拾页.md"]').click();
   await expect(page.locator('.article')).toContainText('导入前的未保存修改');
 });
 
-test('reveals an imported file in a long virtualized tree', async ({page}) => {
-  await page.evaluate(() => {
-    const files: Record<string, string> = {};
-    for (let index = 0; index < 100; index++) {
-      files['file-' + String(index).padStart(3, '0') + '.md'] = '# 已有笔记';
-    }
-    localStorage.setItem('shiye-demo-files', JSON.stringify(files));
-  });
-  await page.locator('#refresh').click();
-  await page.locator('#workspace-name').click();
-  await importMarkdown(page, 'zzz-imported.md', '# 列表末尾的笔记');
-  await expect(page.locator('.tree-row[title="zzz-imported.md"]')).toBeVisible();
-  await expect(page.locator('.article')).toContainText('列表末尾的笔记');
+test('没有配置笔记库也能添加笔记并恢复', async ({page}) => {
+  await page.goto('/?empty=1');
+  await addMarkdown(page, '独立.MD', '# 无需选库');
+  await expect(page.locator('.article')).toContainText('无需选库');
+  await page.reload();
+  await expect(page.locator('.article')).toContainText('无需选库');
+  await expect(page.locator('#root-status')).toContainText('尚未选择');
 });

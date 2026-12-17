@@ -42,6 +42,11 @@ pub struct Settings {
     pub float_y: i32,
     pub window: Option<[i32; 4]>,
     pub session: Snapshot,
+    pub references: Vec<crate::note_import::Reference>,
+    pub link_grants: Vec<crate::local_links::LinkGrant>,
+    pub session_notes: Vec<crate::note_import::Reference>,
+    #[serde(skip)]
+    pub temporary_notes: Vec<crate::note_import::Reference>,
     #[serde(skip_deserializing)]
     pub startup_error: Option<String>,
 }
@@ -55,6 +60,10 @@ impl Default for Settings {
             float_y: 180,
             window: None,
             session: Snapshot::default(),
+            references: Vec::new(),
+            link_grants: Vec::new(),
+            session_notes: Vec::new(),
+            temporary_notes: Vec::new(),
             startup_error: None,
         }
     }
@@ -65,6 +74,7 @@ pub struct AppState {
     pub config_warning: Option<String>,
     pub data: PathBuf,
     pub io: Mutex<()>,
+    pub clipboard: Mutex<crate::clipboard_history::History>,
     pub folders: Mutex<crate::folder_order::FolderStore>,
     pub text: Mutex<crate::text_session::TextStore>,
     pub text_drops: Mutex<crate::text_drop::TextDrops>,
@@ -102,6 +112,7 @@ impl AppState {
             configuration: Mutex::new(()),
             data,
             io: Mutex::new(()),
+            clipboard: Mutex::default(),
             folders: Mutex::new(crate::folder_order::FolderStore::default()),
             epoch: AtomicU64::new(0),
             idle: Mutex::new(None),
@@ -129,6 +140,28 @@ impl AppState {
         *current = next.clone();
         Ok(next)
     }
+    pub fn saved_link_file(
+        &self,
+        path: &std::path::Path,
+        before: &crate::text_files::Identity,
+        after: &crate::text_files::Identity,
+    ) -> Result<()> {
+        if before == after {
+            return Ok(());
+        }
+        let mut changed = false;
+        {
+            let mut settings = self.settings.lock().unwrap();
+            for grant in &mut settings.link_grants {
+                changed |= grant.saved(path, before, after);
+            }
+        }
+        if changed {
+            self.change(|_| {})?;
+        }
+        Ok(())
+    }
+
     pub fn workspace(&self) -> Result<Workspace> {
         let root = self
             .get()

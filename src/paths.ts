@@ -1,3 +1,7 @@
+export function externalNote(path: string): boolean {
+  return path.startsWith('external:');
+}
+
 export function key(path: string): string { return path.replaceAll('\\','/').toLocaleLowerCase('en-US'); }
 export function parent(path: string): string { return path.includes('/') ? path.slice(0,path.lastIndexOf('/')) : ''; }
 export function basename(path: string): string { return path.split('/').at(-1) || path; }
@@ -19,20 +23,46 @@ export function makeLink(source: string, target: string): string {
   const label=basename(target).replace(/\.md$/i,'').replace(/[\\[\]]/g,'\\$&');
   return '['+label+']('+relative+')';
 }
-export type Destination = {kind:'external';url:string}|{kind:'note';path:string;fragment:string};
+export type Destination =
+  | {kind: 'external'; url: string}
+  | {kind: 'note'; path: string; fragment: string}
+  | {kind: 'local'; target: string; fragment: string};
+
 export function resolveLink(source: string, href: string): Destination {
-  if(/^https?:\/\//i.test(href))return {kind:'external',url:href};
-  if(/^[a-z][a-z\d+.-]*:/i.test(href) || href.startsWith('//') || href.startsWith('\\'))throw new Error('不支持这种链接。');
-  const index=href.indexOf('#'), raw=index<0?href:href.slice(0,index);
-  const fragment=index<0?'':decodeURIComponent(href.slice(index+1));
-  if(!raw)return {kind:'note',path:source,fragment};
-  const decoded=decodeURIComponent(raw);
-  if(/^(?:[/\\]|[a-z][a-z\d+.-]*:)/i.test(decoded))throw new Error('不支持绝对路径。');
-  const path=normalize((parent(source)?parent(source)+'/':'')+decoded);
-  if(!path.toLowerCase().endsWith('.md'))throw new Error('只能分屏打开 Markdown（.md）笔记。');
-  return {kind:'note',path,fragment};
+  if (/^https?:\/\//i.test(href)) {
+    return {kind: 'external', url: href};
+  }
+  const index = href.indexOf('#');
+  const raw = index < 0 ? href : href.slice(0, index);
+  const fragment = index < 0 ? '' : decodeURIComponent(href.slice(index + 1));
+  if (!raw) {
+    return {kind: 'note', path: source, fragment};
+  }
+
+  // 只拆解 Markdown 链接，不在前端拼接原文件的绝对路径或签发授权。
+  const decoded = decodeURIComponent(raw).replaceAll('\\', '/');
+  const target = decoded.replace(/^file:\/\/\/(?=[a-z]:\/)/i, '');
+  const absolute = /^[a-z]:\//i.test(target);
+  if (target.startsWith('/') || target.slice(absolute ? 2 : 0).includes(':') || /[\u0000-\u001f]/.test(target)) {
+    throw new Error('不支持这种本地路径或链接协议。');
+  }
+  if (absolute || externalNote(source) || !target.toLowerCase().endsWith('.md')) {
+    return {kind: 'local', target, fragment};
+  }
+
+  const folder = parent(source);
+  const relative = folder ? folder + '/' + target : target;
+  try {
+    return {kind: 'note', path: normalize(relative), fragment};
+  } catch {
+    // 超出笔记库的相对路径只能交由宿主逐文件确认。
+    return {kind: 'local', target, fragment};
+  }
 }
 export function resolveImage(source: string, href: string): string {
+  if (externalNote(source)) {
+    throw new Error('外部笔记未授权读取相邻图片。');
+  }
   const decoded=decodeURIComponent(href);
   if(/^(?:[a-z][a-z\d+.-]*:|[/\\])/i.test(decoded))throw new Error('仅显示笔记文件夹内的图片');
   return normalize((parent(source)?parent(source)+'/':'')+decoded);

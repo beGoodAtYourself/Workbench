@@ -16,6 +16,16 @@ export class Workbench {
   private readEpoch=0;
   private fileOperation=false;
   onChange: (layout:boolean)=>void=()=>{};
+  onMissing: (path: string) => void = () => {};
+
+  private recordFailure(doc: Document, error: unknown) {
+    const previous = doc.error;
+    doc.error = asFault(error);
+    clearTimeout(doc.timer);
+    if (doc.error.code === 'missing' && previous?.code !== 'missing') {
+      this.onMissing(doc.path);
+    }
+  }
   constructor(readonly repo:Repository, private large: (message:string)=>Promise<boolean>){}
   current(){return this.panes[this.active];}
   async load(path:string):Promise<Document>{
@@ -68,18 +78,29 @@ export class Workbench {
         const next=await this.repo.save(doc.path,text,doc.version);
         doc.version=next;doc.savedRevision=rev;
       }
-    })().catch(e=>{doc.error=asFault(e);throw e;}).finally(()=>{doc.saving=null;this.onChange(false);});
+    })().catch(error => {
+      this.recordFailure(doc, error);
+      throw error;
+    }).finally(() => {
+      doc.saving = null;
+      this.onChange(false);
+    });
     this.onChange(false);
     await doc.saving;
   }
   async flushAll(){for(const doc of this.panes)await this.flush(doc);}
   private release(doc:Document){clearTimeout(doc.timer);}
-  async select(path:string, mode?:Mode){
+  async select(path:string, mode?:Mode, prepared?:Document){
     if(this.fileOperation)return;
     const token=++this.request;
     const existing=this.panes.findIndex(d=>key(d.path)===key(path));
     if(existing>=0){this.active=existing;if(mode)this.panes[existing].mode=mode;this.onChange(true);return;}
-    const next=await this.readDocument(path,()=>token===this.request&&!this.fileOperation);if(!next||token!==this.request)return;
+    const next = prepared?.path === path
+      ? prepared
+      : await this.readDocument(path, () => token === this.request && !this.fileOperation);
+    if (!next || token !== this.request) {
+      return;
+    }
     const index=this.panes.length?this.active:0, previous=this.panes[index];
     if(previous)await this.flush(previous);
     if(token!==this.request)return;
@@ -131,11 +152,21 @@ export class Workbench {
       try{
         const note=await this.repo.read(path,true);
         if(!current())continue;
+        if (doc.error?.code === 'missing' && note.version === doc.version) {
+          doc.error = null;
+          if (doc.dirty) {
+            doc.timer = setTimeout(() => {void this.flush(doc).catch(() => {});}, 500);
+          }
+        }
         if(note.version!==doc.version){
           if(doc.dirty){clearTimeout(doc.timer);doc.error={code:'conflict',message:'磁盘文件已被修改，请先处理冲突。'};}
           else {doc.text=note.text;doc.version=note.version;doc.revision++;doc.savedRevision=doc.revision;doc.error=null;changed=true;}
         }
-      }catch(e){if(current()){doc.error=asFault(e);clearTimeout(doc.timer);}}
+      } catch (error) {
+        if (current()) {
+          this.recordFailure(doc, error);
+        }
+      }
     }
     if(epoch===this.readEpoch&&!this.fileOperation)this.onChange(changed);
   }

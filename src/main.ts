@@ -1,4 +1,8 @@
 import './style.css';
+import {ClipboardPanel} from './clipboard';
+import {missingDialog, renderReferences} from './external-notes';
+import {externalNote} from './paths';
+import type {Note, NoteReference, Fault} from './types';
 import {repository,pickDirectory,subscribe,desktop} from './bridge';
 import {Workbench,Document} from './model';
 import {asFault,type Settings,type Entry,type FolderOrder} from './types';
@@ -49,18 +53,53 @@ async function main(){
  let rows:Array<Entry&{depth:number}>=[];
  let paneDisposers:Array<()=>void>=[];
  const editors=new Map<Document,ReturnType<typeof import('./editor').editor>>();
- let renderEpoch=0,clipEpoch=0,hidden=false,treeEpoch=0;
+ let renderEpoch=0,hidden=false,treeEpoch=0;
  let lastRender:Promise<void>=Promise.resolve();
  let snapshotTimer:ReturnType<typeof setTimeout>|undefined;
  let refreshTimer:ReturnType<typeof setTimeout>|undefined;
  let switching=false;
- let clipboardChunks:string[]=[],clipboardPage=0;
  let folderOrder:FolderOrder={root:settings.root||'',revision:'',parents:{}};
  let indexedParents:FolderOrder['parents']|undefined,orderIndex=new Map<string,string[]>();
  function orderFor(path:string){if(indexedParents!==folderOrder.parents){indexedParents=folderOrder.parents;orderIndex=new Map(Object.entries(indexedParents).map(([path,order])=>[key(path),order]));}return orderIndex.get(key(path));}
  let drag:ReturnType<typeof treeDrag>|undefined;
  let operationTail:Promise<unknown>=Promise.resolve(),snapshotWarning='';
- function task(action:()=>Promise<unknown>){void action().catch(e=>notify(asFault(e).message));}
+ const locations = new Map(
+  [...settings.references ?? [], ...settings.sessionNotes ?? []].map(item => [item.path, item.location])
+ );
+ const reporting = new Set<string>();
+ let missingTail = Promise.resolve();
+
+ function reportMissing(path: string) {
+  const location = locations.get(path) ?? (externalNote(path) ? basename(path) : [settings.root, path].filter(Boolean).join('/'));
+  if (reporting.has(location)) {
+   return;
+  }
+  reporting.add(location);
+  missingTail = missingTail.then(() => missingDialog(location)).finally(() => reporting.delete(location));
+ }
+ model.onMissing = reportMissing;
+
+ function report(error: unknown, path?: string) {
+  const fault = asFault(error);
+  if (fault.code === 'missing') {
+   if (path && (!reporting.size || !model.panes.some(doc => doc.error?.code === 'missing'))) {
+    reportMissing(path);
+   } else if (!reporting.size) {
+    void missingDialog(fault.message.replace(/^文件不存在：/, ''));
+   }
+  } else if (fault.code !== 'cancelled') {
+   notify(fault.message);
+  }
+ }
+
+ function task(action: () => Promise<unknown>) {
+  void action().catch(error => {
+   const fault = asFault(error);
+   if (fault.code !== 'missing' || !reporting.size) {
+    notify(fault.message);
+   }
+  });
+ }
  async function freeze<T>(action:()=>Promise<T>):Promise<T>{
   const previous=operationTail;let done!:()=>void;operationTail=new Promise<void>(resolve=>{done=resolve;});await previous;
   const inert=root.inert;root.inert=true;drag?.cancel();treeEpoch++;clearTimeout(refreshTimer);
@@ -71,11 +110,27 @@ async function main(){
  let notesTail:Promise<void>=Promise.resolve();
  async function syncNotes(){const paths=model.records().map(record=>record.path);const write=notesTail.catch(()=>{}).then(()=>textRepo.notes(paths));notesTail=write;await write;}
  async function showText(){if(!textUI){const {TextWorkspace}=await import('./text-workspace');textUI=new TextWorkspace(document.getElementById('text-workspace')!,textModel,notify,!desktop);}textModel.resume();await textUI.show();}
- async function selectNote(path:string){const owner=await textRepo.noteOwner(path);if(owner){await switchModule('text');await textModel.activate(owner);notify('这份文件已在文本编辑中打开。');return;}if(module!=='notes')await switchModule('notes');await model.select(path);}
+ async function selectNote(path: string) {
+  try {
+   const owner = await textRepo.noteOwner(path);
+   if (owner) {
+    await switchModule('text');
+    await textModel.activate(owner);
+    notify('这份文件已在文本编辑中打开。');
+    return;
+   }
+   if (module !== 'notes') {
+    await switchModule('notes');
+   }
+   await model.select(path);
+  } catch (error) {
+   report(error, path);
+  }
+ }
  textModel.onNote=path=>task(()=>selectNote(path));
  async function saveSession(){const value={module,panes:model.records(),expanded:[...expanded].slice(0,300)};const write=snapshotTail.catch(()=>{}).then(()=>repo.snapshot(value));snapshotTail=write;await write;}
  function disposePanes(){renderEpoch++;paneDisposers.forEach(dispose=>dispose());paneDisposers=[];editors.clear();}
- root.innerHTML='<header class="app-header"><div class="brand"><span class="brand-symbol">'+icon('note')+'</span><strong>拾页</strong><span class="brand-caption">个人工作台</span></div><nav class="navigation" aria-label="工作台模块"><button id="nav-notes">'+icon('note')+'笔记管理</button><button id="nav-text">'+icon('edit')+'文本编辑</button><button id="nav-clipboard">'+icon('clip')+'剪贴板</button></nav><div class="header-tools"><span class="local-badge"><i></i>'+(desktop?'只在本地':'浏览器预览 · 示例数据')+'</span>'+button('settings','设置','settings')+button('hide','隐藏工作台','hide')+'</div></header><div class="app-body"><aside class="sidebar"><div class="workspace-heading"><span class="eyebrow">我的空间</span>'+button('choose-root','选择笔记文件夹','folder')+'</div><button id="workspace-name" class="workspace-name"></button><div class="tree-toolbar">'+button('new-note','新建笔记','plus','primary text-button')+button('new-folder','新建文件夹','folder')+button('refresh','刷新文件列表','refresh')+button('more','更多文件操作','more')+'</div>'+button('import-markdown','导入 Markdown','import','secondary text-button import-markdown')+'<div class="section-label"><span>文件夹与笔记</span><span id="entry-count"></span></div><div id="tree" role="tree" aria-label="笔记文件树" tabindex="0"><div id="tree-space"></div></div><footer class="sidebar-footer"><span class="status-dot"></span><span id="root-status">选择本地文件夹</span></footer></aside><main class="main-area"><div id="workspace-bar"><span>'+icon('folder')+'<span id="breadcrumb">我的笔记</span></span><span class="reading-hint">'+icon('split')+'最多双分屏</span></div><div id="panes"></div><section id="clipboard" hidden></section><section id="text-workspace" hidden></section></main></div><footer class="app-footer"><span id="footer-message">把值得留下的事情，写在这里。</span><span><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> <span class="muted">随时调出</span></span></footer>';
+ root.innerHTML='<header class="app-header"><div class="brand"><span class="brand-symbol">'+icon('note')+'</span><strong>拾页</strong><span class="brand-caption">个人工作台</span></div><nav class="navigation" aria-label="工作台模块"><button id="nav-notes">'+icon('note')+'笔记管理</button><button id="nav-text">'+icon('edit')+'文本编辑</button><button id="nav-clipboard">'+icon('clip')+'剪贴板</button></nav><div class="header-tools"><span class="local-badge"><i></i>'+(desktop?'只在本地':'浏览器预览 · 示例数据')+'</span>'+button('settings','设置','settings')+button('hide','隐藏工作台','hide')+'</div></header><div class="app-body"><aside class="sidebar"><div class="workspace-heading"><span class="eyebrow">我的空间</span>'+button('choose-root','选择笔记文件夹','folder')+'</div><button id="workspace-name" class="workspace-name"></button><div class="tree-toolbar">'+button('new-note','新建笔记','plus','primary text-button')+button('new-folder','新建文件夹','folder')+button('refresh','刷新文件列表','refresh')+button('more','更多文件操作','more')+'</div>'+button('import-markdown','添加笔记','import','secondary text-button import-markdown')+'<div class="section-label"><span>文件夹与笔记</span><span id="entry-count"></span></div><div id="tree" role="tree" aria-label="笔记文件树" tabindex="0"><div id="tree-space"></div></div><section id="external-notes" aria-label="外部笔记" hidden></section><footer class="sidebar-footer"><span class="status-dot"></span><span id="root-status">选择本地文件夹</span></footer></aside><main class="main-area"><div id="workspace-bar"><span>'+icon('folder')+'<span id="breadcrumb">我的笔记</span></span><span class="reading-hint">'+icon('split')+'最多双分屏</span></div><div id="panes"></div><section id="clipboard" hidden></section><section id="text-workspace" hidden></section></main></div><footer class="app-footer"><span id="footer-message">把值得留下的事情，写在这里。</span><span><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> <span class="muted">随时调出</span></span></footer>';
  const tree=document.getElementById('tree')!;
  const folderStatus=document.createElement('div');folderStatus.className='folder-status';folderStatus.hidden=true;folderStatus.setAttribute('role','status');
  folderStatus.innerHTML='<span></span><button type="button">重试保存</button>';tree.after(folderStatus);
@@ -86,6 +141,7 @@ async function main(){
  }));
  function showFolderWarning(){const message=[folderOrder.warning,snapshotWarning].filter(Boolean).join(' ');folderStatus.hidden=!message;folderStatus.querySelector('span')!.textContent=message;}
  function updateShell(){
+  refreshReferences();
   document.getElementById('nav-notes')!.classList.toggle('selected',module==='notes');
   document.getElementById('nav-text')!.classList.toggle('selected',module==='text');
   document.getElementById('nav-clipboard')!.classList.toggle('selected',module==='clipboard');
@@ -106,7 +162,8 @@ async function main(){
   document.getElementById('entry-count')!.textContent=String(rows.filter(e=>e.kind==='note').length);renderTree();
  }
  function renderTree(){
-  const rootSelected=!!settings.root&&!selected,workspaceName=document.getElementById('workspace-name')!;
+  const rootSelected = !!settings.root && !selected && !externalNote(model.current()?.path ?? '');
+  const workspaceName = document.getElementById('workspace-name')!;
   workspaceName.classList.toggle('active',rootSelected);workspaceName.setAttribute('aria-pressed',String(rootSelected));
   const space=document.getElementById('tree-space')!;space.style.height=Math.max(rows.length*34,64)+'px';
   if(!settings.root){space.innerHTML='<p class="tree-empty">你的笔记，存放在你选择的文件夹里。</p>';return;}
@@ -141,7 +198,17 @@ async function main(){
  drag=treeDrag({tree,workspace:document.getElementById('workspace-name')!,entryAt:rowAt,root:()=>settings.root,busy:()=>root.inert||hidden,render:renderTree,expanded:path=>expanded.has(path),
   expand:async(path,valid)=>{if(expanded.size>=300)return;const epoch=treeEpoch,entries=await repo.list(path);if(!valid()||epoch!==treeEpoch)return;const order=await repo.folderOrder();if(!valid()||epoch!==treeEpoch)return;folderOrder=order;showFolderWarning();expanded.add(path);directories.set(path,entries);flatten();checkpoint();},
   drop:intent=>task(()=>arrangeFolder(intent)),notify,
-  note:(path,x,y)=>{const target=document.elementFromPoint(x,y),found=[...editors.values()].find(editor=>target&&editor.view.dom.contains(target));if(found)found.insertLink(path,x,y);else notify('请将笔记拖入编辑模式中的正文区域。');}
+  note: (path, x, y) => {
+   const target = document.elementFromPoint(x, y);
+   const match = [...editors].find(([, editor]) => target && editor.view.dom.contains(target));
+   if (!match) {
+    notify('请将笔记拖入编辑模式中的正文区域。');
+   } else if (externalNote(match[0].path)) {
+    notify('外部笔记不支持插入笔记库相对链接。');
+   } else {
+    match[1].insertLink(path, x, y);
+   }
+  }
  });
  tree.addEventListener('contextmenu',event=>{event.preventDefault();selected=rowAt(event.target)??null;renderTree();showMenu(event.clientX,event.clientY);});
  tree.addEventListener('keydown',event=>{
@@ -150,7 +217,14 @@ async function main(){
   if(event.key==='Enter'||event.key===' '){event.preventDefault();tree.querySelector<HTMLElement>('.tree-row.active')?.click();}
   if(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10')){event.preventDefault();const rect=tree.querySelector('.tree-row.active')?.getBoundingClientRect()||tree.getBoundingClientRect();showMenu(rect.left+15,rect.top+15);}
  });
- function active(doc:Document){model.active=model.panes.indexOf(doc);updateStatus();}
+ function active(doc: Document) {
+  const index = model.panes.indexOf(doc);
+  if (model.active !== index) {
+   model.active = index;
+   refreshReferences();
+  }
+  updateStatus();
+ }
  function updateStatus(){
   model.panes.forEach((doc,index)=>{
    const pane=document.querySelector<HTMLElement>('.note-pane[data-index="'+index+'"]');if(!pane)return;
@@ -172,9 +246,24 @@ async function main(){
   }
   for(const [index,doc] of model.panes.entries()){
    const pane=document.createElement('section');pane.className='note-pane';pane.dataset.index=String(index);pane.setAttribute('aria-label',basename(doc.path)+' 窗格');
-   pane.innerHTML='<header class="note-header"><div class="note-title">'+icon('note')+'<div><strong>'+escape(basename(doc.path).replace(/\.md$/i,''))+'</strong><small>'+escape(parent(doc.path)||'我的笔记')+' <span> / Markdown</span></small></div></div><div class="note-actions"><div class="mode-switch"><button data-mode="preview" title="显示模式" aria-label="显示模式" class="'+(doc.mode==='preview'?'selected':'')+'">'+icon('eye')+'<span>显示</span></button><button data-mode="edit" title="编辑模式" aria-label="编辑模式" class="'+(doc.mode==='edit'?'selected':'')+'">'+icon('edit')+'<span>编辑</span></button></div>'+(index===1?'<button class="icon-button close-pane" aria-label="关闭右窗格" title="关闭右窗格">'+icon('close')+'</button>':'')+'</div></header><div class="note-error" hidden><span></span><button>处理</button></div><div class="note-content '+(doc.mode==='preview'?'article':'editor-host')+'"></div><footer class="note-footer"><button class="save-state"></button><span class="char-count"></span></footer>';
+   const location = locations.get(doc.path);
+   pane.innerHTML='<header class="note-header"><div class="note-title">'+icon('note')+'<div><strong>'+escape(basename(doc.path).replace(/\.md$/i,''))+'</strong><small>'+escape(location || parent(doc.path) || '我的笔记')+' <span> / Markdown</span></small></div></div><div class="note-actions"><div class="mode-switch"><button data-mode="preview" title="显示模式" aria-label="显示模式" class="'+(doc.mode==='preview'?'selected':'')+'">'+icon('eye')+'<span>显示</span></button><button data-mode="edit" title="编辑模式" aria-label="编辑模式" class="'+(doc.mode==='edit'?'selected':'')+'">'+icon('edit')+'<span>编辑</span></button></div>'+(index===1?'<button class="icon-button close-pane" aria-label="关闭右窗格" title="关闭右窗格">'+icon('close')+'</button>':'')+'</div></header><div class="note-error" hidden><span></span><button>处理</button></div><div class="note-content '+(doc.mode==='preview'?'article':'editor-host')+'"></div><footer class="note-footer"><button class="save-state"></button><span class="char-count"></span></footer>';
    container.append(pane);pane.addEventListener('pointerdown',()=>active(doc));
    pane.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{if(doc.mode!==b.dataset.mode){doc.mode=b.dataset.mode as 'edit'|'preview';active(doc);lastRender=renderPanes();checkpoint();}});
+   if (location) {
+    pane.querySelector<HTMLElement>('.note-title')!.title = location;
+   }
+   if (externalNote(doc.path)) {
+    const pin = document.createElement('button');
+    pin.type = 'button';
+    pin.className = 'pin-note';
+    pin.title = '将原文件添加到侧栏的外部笔记';
+    pin.setAttribute('aria-label', '添加到笔记');
+    pin.innerHTML = icon('plus') + '<span>添加到笔记</span>';
+    pin.hidden = referenced(doc.path);
+    pin.onclick = () => task(() => pinNote(doc));
+    pane.querySelector('.note-actions')!.prepend(pin);
+   }
    pane.querySelector('.close-pane')?.addEventListener('click',()=>task(()=>model.closeRight()));
    pane.querySelector('.save-state')!.addEventListener('click',()=>task(()=>doc.error?repair(doc):model.flush(doc)));
    pane.querySelector('.note-error button')!.addEventListener('click',()=>task(()=>repair(doc)));
@@ -190,13 +279,87 @@ async function main(){
   }
   updateStatus();
  }
- async function openLink(doc:Document,href:string){
-  const destination=resolveLink(doc.path,href);
-  if(destination.kind==='external'){await repo.external(destination.url);return;}
-  if(await textRepo.noteOwner(destination.path)){await selectNote(destination.path);return;}
-  await model.follow(doc,destination.path);await lastRender;
-  if(destination.fragment){
-   const target=model.panes.find(d=>key(d.path)===key(destination.path));if(!target)return;
+ type LaunchFile =
+  | {kind: 'markdown'; item: NoteReference}
+  | {kind: 'text'; result: TextOpenResult}
+  | {kind: 'error'; error: Fault};
+
+ async function showLinkedText(opened: TextOpenResult) {
+  const result = await textModel.openFiles(async () => opened);
+  if (result.files.length) {
+   await switchModule('text');
+   textUI?.focus();
+  }
+  for (const error of result.errors) {
+   notify(error.message);
+  }
+ }
+
+ async function openLocalLink(doc: Document, target: string) {
+  if (!desktop) {
+   notify('请在桌面版打开本地文件链接。');
+   return;
+  }
+  const next = await freeze(async () => {
+   if (!model.panes.includes(doc)) {
+    return null;
+   }
+   await model.flush(doc);
+   await syncNotes();
+   const {invoke} = await import('@tauri-apps/api/core');
+   return invoke<LaunchFile | null>('open_local_link', {source: doc.path, target});
+  });
+  if (!next) {
+   return;
+  }
+  if (next.kind === 'error') {
+   report(next.error);
+   return;
+  }
+  if (next.kind === 'text') {
+   await showLinkedText(next.result);
+   return;
+  }
+  const {path, location} = next.item;
+  if (externalNote(path)) {
+   locations.set(path, location);
+  }
+  return path;
+ }
+
+ async function openLink(doc: Document, href: string) {
+  const destination = resolveLink(doc.path, href);
+  if (destination.kind === 'external') {
+   await repo.external(destination.url);
+   return;
+  }
+
+  let path: string | undefined;
+  try {
+   path = destination.kind === 'local'
+    ? await openLocalLink(doc, destination.target)
+    : destination.path;
+   if (!path) {
+    return;
+   }
+   if (await textRepo.noteOwner(path)) {
+    await selectNote(path);
+    return;
+   }
+   await model.follow(doc, path);
+   await lastRender;
+   if (destination.kind === 'local') {
+    await saveSession();
+   }
+  } catch (error) {
+   report(error, path);
+   return;
+  }
+  if (destination.fragment) {
+   const target = model.panes.find(d => key(d.path) === key(path));
+   if (!target) {
+    return;
+   }
    const index=model.panes.indexOf(target),pane=document.querySelector<HTMLElement>('.note-pane[data-index="'+index+'"]');
    if(target.mode==='edit'){
     let position=-1,offset=0;const counts=new Map<string,number>();
@@ -211,15 +374,46 @@ async function main(){
   dialog.innerHTML='<form method="dialog"><div class="modal-kicker">保留你的修改</div><h2>处理保存问题</h2><p>'+escape(doc.error?.message||'这篇笔记尚未保存。')+'</p><div class="repair-options"><button value="retry">重试保存</button><button value="copy">另存本地副本</button><button value="reload">从磁盘重新载入</button></div><div class="modal-actions"><button value="cancel" class="secondary">取消</button></div></form>';
   document.body.append(dialog);dialog.showModal();const action=await new Promise<string>(resolve=>dialog.addEventListener('close',()=>{const value=dialog.returnValue;dialog.remove();resolve(value);},{once:true}));
   if(action==='retry')await model.flush(doc);
-  if(action==='reload'&&await ask('重新载入磁盘内容','这会丢弃当前窗格中尚未保存的修改。',undefined,'重新载入'))await freeze(()=>model.reload(doc));
+  if (action === 'reload' && await ask('重新载入磁盘内容', '这会丢弃当前窗格中尚未保存的修改。', undefined, '重新载入')) {
+   await freeze(() => model.reload(doc)).catch(error => report(error, doc.path));
+  }
   if(action==='copy'){
+   if (externalNote(doc.path)) {
+    await freeze(async () => {
+     const target = await repo.saveNoteCopy(doc.text);
+     if (!target) {
+      return;
+     }
+     locations.set(target.path, target.location);
+     const saved = await repo.read(target.path, true);
+     doc.path = target.path;
+     doc.version = saved.version;
+     doc.savedRevision = doc.revision;
+     doc.error = null;
+     await syncNotes();
+     await refreshTree();
+     await renderPanes();
+     checkpoint();
+     notify('副本已保存到 ' + target.location);
+    });
+    return;
+   }
    const name=await ask('另存本地副本','原文件保持不变，新文件创建在同一文件夹。',basename(doc.path).replace(/\.md$/i,'')+' - 副本','保存副本');if(!name)return;
    await freeze(async()=>{const path=await repo.create(parent(doc.path),name,false),empty=await repo.read(path);
     const revision=doc.revision,text=doc.text,version=await repo.save(path,text,empty.version);doc.path=path;doc.version=version;doc.savedRevision=revision;doc.error=null;
     await model.flush(doc);await refreshTree();lastRender=renderPanes();checkpoint();notify('副本已保存到本地。');});
   }
  }
- model.onChange=layout=>{if(layout){lastRender=renderPanes();checkpoint();task(syncNotes);}else updateStatus();};
+ model.onChange = layout => {
+  if (layout) {
+   refreshReferences();
+   lastRender = renderPanes();
+   checkpoint();
+   task(syncNotes);
+  } else {
+   updateStatus();
+  }
+ };
  async function arrangeFolder(intent:FolderIntent){
   const expectedRoot=settings.root;if(!expectedRoot)return;
   const source=directories.get(parent(intent.source))?.find(entry=>key(entry.path)===key(intent.source));
@@ -265,59 +459,179 @@ async function main(){
   const index=siblings.findIndex(entry=>key(entry.path)===key(target.path)),anchor=siblings[index+step];
   if(anchor)await arrangeFolder({source:target.path,parent:parent(target.path),placement:step<0?'before':'after',anchor:anchor.path});
  }
- async function chooseRoot(){
-  await freeze(async()=>{
-  await model.flushAll();const path=await pickDirectory();if(!path)return;await model.flushAll();
-  await textModel.checkpoint();
-  clearTimeout(snapshotTimer);await snapshotTail.catch(()=>{});const next=await repo.workspace(path);await model.clear();textUI?.hide();settings=next;folderOrder={root:next.root||'',revision:'',parents:{}};snapshotWarning='';expanded.clear();directories.clear();selected=null;module='notes';updateShell();await syncNotes();await refreshTree();await renderPanes();checkpoint();
-  });
- }
- function selectedParent(){return selected?.kind==='folder'?selected.path:selected?parent(selected.path):'';}
- async function importMarkdown() {
-  if (!settings.root) {
-   await chooseRoot();
-   if (!settings.root) {
-    return;
-   }
-  }
-  if (module !== 'notes') {
-   await switchModule('notes');
-  }
-  if (module !== 'notes') {
-   return;
-  }
-  const destination = selectedParent();
+ async function chooseRoot() {
   await freeze(async () => {
-   const release = await model.beginFileOperation();
-   let path: string | null;
-   try {
-    await syncNotes();
-    path = await repo.importMarkdown(destination);
-   } finally {
-    release();
-   }
+   await model.flushAll();
+   const path = await pickDirectory();
    if (!path) {
     return;
    }
-
-   if (destination) {
-    expanded.add(destination);
+   await model.flushAll();
+   await textModel.checkpoint();
+   clearTimeout(snapshotTimer);
+   await snapshotTail.catch(() => {});
+   const next = await repo.workspace(path);
+   await model.clear();
+   textUI?.hide();
+   if (module === 'clipboard') {
+    await clipboard.hide();
    }
-   selected = {path, name: basename(path), kind: 'note'};
+   settings = next;
+   folderOrder = {root: next.root || '', revision: '', parents: {}};
+   snapshotWarning = '';
+   expanded.clear();
+   directories.clear();
+   selected = null;
+   module = 'notes';
+   updateShell();
+   await syncNotes();
    await refreshTree();
-   const index = rows.findIndex(entry => key(entry.path) === key(path));
-   if (index >= 0) {
-    tree.scrollTop = Math.max(0, index * 34 - tree.clientHeight / 2);
-    renderTree();
-   }
-   try {
-    await model.select(path, 'preview');
-    notify('已导入“' + basename(path) + '”');
-   } catch (error) {
-    notify('已导入“' + basename(path) + '”，未能打开：' + asFault(error).message);
-   }
+   await renderPanes();
    checkpoint();
   });
+ }
+
+ function selectedParent(){return selected?.kind==='folder'?selected.path:selected?parent(selected.path):'';}
+ function referenced(path: string) {
+  return settings.references?.some(item => item.path === path) ?? false;
+ }
+
+ async function pinNote(doc: Document) {
+  try {
+   await freeze(async () => {
+    if (!model.panes.includes(doc) || referenced(doc.path)) {
+     return;
+    }
+    settings.references = await repo.setNoteReference(doc.path, true);
+    refreshReferences();
+    notify('已添加到外部笔记，重启后仍可从侧栏打开。');
+   });
+  } catch (error) {
+   report(error, doc.path);
+  }
+ }
+
+ function refreshReferences() {
+  for (const [index, doc] of model.panes.entries()) {
+   const pin = document.querySelector<HTMLButtonElement>('.note-pane[data-index="' + index + '"] .pin-note');
+   if (pin) {
+    pin.hidden = referenced(doc.path);
+   }
+  }
+  renderReferences(settings.references ?? [], model.current()?.path,
+   item => task(() => openOriginal(item, false)),
+   item => task(async () => {
+    settings.references = await repo.setNoteReference(item.path, false);
+    refreshReferences();
+    checkpoint();
+    notify('已移除引用，原文件仍保留在原位置。');
+   })
+  );
+ }
+
+ async function revealNote(path: string) {
+  const parents: string[] = [];
+  for (let directory = parent(path); directory; directory = parent(directory)) {
+   parents.unshift(directory);
+  }
+  for (const directory of parents) {
+   if (expanded.size >= 300 && !expanded.has(directory)) {
+    notify('展开的目录已达上限，请折叠部分目录。');
+    return;
+   }
+   expanded.add(directory);
+  }
+  selected = {path, name: basename(path), kind: 'note'};
+  await refreshTree();
+  const index = rows.findIndex(entry => key(entry.path) === key(path));
+  if (index >= 0) {
+   tree.scrollTop = Math.max(0, index * 34 - tree.clientHeight / 2);
+   renderTree();
+  }
+ }
+
+ async function openOriginal(item: NoteReference, add: boolean) {
+  const {path, location} = item;
+  if (externalNote(path)) {
+   locations.set(path, location);
+  }
+  try {
+   const owner = await textRepo.noteOwner(path);
+   let prepared: Document;
+   if (owner) {
+    const tab = textModel.documents.find(doc => doc.id === owner);
+    if (!tab || tab.dirty || tab.error) {
+     notify('该文件在文本编辑中有未处理的修改，请先保存或关闭对应标签。');
+     return;
+    }
+    if (!await ask('转到笔记管理', '关闭现有文本标签并在笔记管理打开 ' + location + '？', undefined, '继续')) {
+     return;
+    }
+    const {invoke} = await import('@tauri-apps/api/core');
+    const read = (allowLarge: boolean) => invoke<Note>('prepare_note_transfer', {path, owner, allowLarge});
+    try {
+     prepared = new Document(await read(false));
+    } catch (error) {
+     const fault = asFault(error);
+     if (fault.code !== 'large') {
+      throw error;
+     }
+     if (!await ask('打开较大的笔记', fault.message, undefined, '继续加载')) {
+      return;
+     }
+     prepared = new Document(await read(true));
+    }
+    await model.flushAll();
+    await textModel.checkpoint();
+    if (tab.dirty || !await textModel.close(owner)) {
+     return;
+    }
+   } else {
+    prepared = await freeze(() => model.load(path));
+   }
+   await switchModule('notes');
+   if (module !== 'notes') {
+    return;
+   }
+   await freeze(async () => {
+    await model.select(path, undefined, prepared);
+    if (externalNote(path)) {
+     selected = null;
+     renderTree();
+     if (add) {
+      settings.references = await repo.setNoteReference(path, true);
+      notify(desktop ? '已添加原文件，修改将保存到 ' + location : '浏览器仅模拟原文件，修改仅保存在示例中。');
+     }
+     refreshReferences();
+    } else {
+     await revealNote(path);
+    }
+    await saveSession();
+   });
+  } catch (error) {
+   report(error, path);
+  } finally {
+   const visible = new Set(model.panes.map(doc => doc.path));
+   for (const entry of settings.references ?? []) {
+    visible.add(entry.path);
+   }
+   for (const id of locations.keys()) {
+    if (!visible.has(id)) {
+     locations.delete(id);
+    }
+   }
+   await syncNotes();
+  }
+ }
+
+ async function addMarkdown() {
+  const selectedFile = await freeze(() => repo.pickMarkdown()).catch(error => {
+   report(error);
+   return null;
+  });
+  if (selectedFile) {
+   await openOriginal(selectedFile, true);
+  }
  }
 
  async function create(folder:boolean,inFolder?:string){
@@ -342,7 +656,11 @@ async function main(){
  }
  function showMenu(x:number,y:number){
   const target=selected;
-  document.querySelector('.context-menu')?.remove();const menu=document.createElement('div');menu.className='context-menu';menu.innerHTML='<button data-action="note">新建笔记</button><button data-action="import">导入 Markdown</button><button data-action="folder">'+(target?.kind==='folder'?'新建子文件夹':'新建文件夹')+'</button>'+(target?.kind==='folder'?'<button data-action="sibling-folder">新建同级文件夹</button>':'')+'<hr><button data-action="rename"'+(!target?' disabled':'')+'>重命名</button><button data-action="delete" class="danger"'+(!target?' disabled':'')+'>移至回收站</button>';document.body.append(menu);
+  document.querySelector('.context-menu')?.remove();
+  const menu = document.createElement('div');
+  menu.className = 'context-menu';
+  menu.innerHTML = '<button data-action="note">新建笔记</button><button data-action="import">添加笔记</button><button data-action="folder">'+(target?.kind==='folder'?'新建子文件夹':'新建文件夹')+'</button>'+(target?.kind==='folder'?'<button data-action="sibling-folder">新建同级文件夹</button>':'')+'<hr><button data-action="rename"'+(!target?' disabled':'')+'>重命名</button><button data-action="delete" class="danger"'+(!target?' disabled':'')+'>移至回收站</button>';
+  document.body.append(menu);
   menu.style.left=Math.max(4,Math.min(x,window.innerWidth-menu.offsetWidth-4))+'px';menu.style.top=Math.max(4,Math.min(y,window.innerHeight-menu.offsetHeight-4))+'px';
   if(target){
    const siblings=applyFolderOrder(directories.get(parent(target.path))||[],orderFor(parent(target.path))).filter(entry=>entry.kind===target.kind),index=siblings.findIndex(entry=>key(entry.path)===key(target.path));
@@ -359,7 +677,7 @@ async function main(){
     task(() => create(false));
    }
    if (action === 'import') {
-    task(importMarkdown);
+    task(addMarkdown);
    }
    if (action === 'folder') {
     task(() => create(true));
@@ -376,56 +694,110 @@ async function main(){
   });
   setTimeout(()=>document.addEventListener('pointerdown',event=>{if(!menu.contains(event.target as Node))menu.remove();},{once:true}),0);
  }
- async function readClipboard(){
-  const epoch=++clipEpoch,host=document.getElementById('clip-text');if(!host||module!=='clipboard'||hidden)return;
-  host.textContent='正在读取…';document.getElementById('clip-status')!.textContent='';
-  try{const clip=await repo.clipboard();if(epoch!==clipEpoch||module!=='clipboard'||hidden)return;
-   clipboardChunks=[];clipboardPage=0;
-   if(clip.status==='text')for(let start=0;start<clip.text.length;){let end=Math.min(start+4096,clip.text.length);if(end<clip.text.length&&/[\uD800-\uDBFF]/.test(clip.text[end-1]))end--;clipboardChunks.push(clip.text.slice(start,end));start=end;}
-   host.textContent=clip.status==='empty'?'剪贴板当前为空。':clip.status==='unsupported'?'当前内容不是文本，暂不支持显示。':'';
-   renderClipboardPage();
-   document.getElementById('clip-status')!.textContent=clip.truncated?'内容较长，已显示前 1 MiB 文本。':clip.status==='text'?'当前文本 · '+new Date().toLocaleTimeString('zh-CN',{hour:'2-digit',minute:'2-digit'}):'';
-  }catch(e){if(epoch===clipEpoch&&module==='clipboard'){clipboardChunks=[];renderClipboardPage();host.textContent=asFault(e).message;document.getElementById('clip-status')!.textContent='读取失败 · 可点击刷新重试';}}
- }
- function renderClipboardPage(){
-  const host=document.getElementById('clip-text'),navigation=document.getElementById('clip-pages');if(!host||!navigation)return;
-  if(clipboardChunks.length)host.textContent=clipboardChunks[clipboardPage];host.scrollTop=0;
-  navigation.hidden=clipboardChunks.length<2;
-  (document.getElementById('clip-previous') as HTMLButtonElement).disabled=clipboardPage===0;
-  (document.getElementById('clip-next') as HTMLButtonElement).disabled=clipboardPage>=clipboardChunks.length-1;
-  document.getElementById('clip-page-label')!.textContent='长文本分段显示 · '+(clipboardPage+1)+' / '+clipboardChunks.length;
- }
- async function renderClipboard(){
-  const host=document.getElementById('clipboard')!;host.innerHTML='<div class="clipboard-heading"><div><span class="eyebrow">触手可及</span><h1>当前剪贴板</h1><p>刚刚复制的文字，就在这里。</p></div><button id="clip-refresh" class="secondary text-button">'+icon('refresh')+'刷新</button></div><div class="clipboard-card"><header>'+icon('clip')+'<span>文本内容</span><span class="small-badge">只读</span></header><pre id="clip-text" tabindex="0" aria-label="当前剪贴板文本"></pre><footer id="clip-status"></footer></div><p class="clipboard-footnote"><span class="status-dot"></span>只显示当前内容，不收集复制历史。</p>';
-  const pages=document.createElement('div');pages.id='clip-pages';pages.className='clipboard-pages';pages.hidden=true;pages.innerHTML='<button id="clip-previous" class="secondary">上一段</button><span id="clip-page-label"></span><button id="clip-next" class="secondary">下一段</button>';host.querySelector('.clipboard-card')!.append(pages);
-  document.getElementById('clip-previous')!.onclick=()=>{clipboardPage--;renderClipboardPage();};document.getElementById('clip-next')!.onclick=()=>{clipboardPage++;renderClipboardPage();};
-  document.getElementById('clip-refresh')!.onclick=()=>task(readClipboard);try{await repo.watchClipboard(true);}catch(e){notify(asFault(e).message);}await readClipboard();
- }
+ const clipboard = new ClipboardPanel(repo, document.getElementById('clipboard')!);
+
  async function switchModule(next:'notes'|'text'|'clipboard'){
   if (textModel.opening) {
    notify('正在打开文本文件，请完成文件选择后再切换模块。');
    return;
   }
-  if(switching||root.inert||next===module)return;switching=true;root.inert=true;
-  const previous=module;
-  try{await model.flushAll();await syncNotes();textUI?.hide();await textModel.suspend();clipEpoch++;clipboardChunks=[];await repo.watchClipboard(false);document.getElementById('clipboard')!.replaceChildren();disposePanes();
-   // Read inactive documents only when their module becomes active again.
-   if(next==='notes')await model.refresh();else if(next==='text'){textModel.resume();await textModel.refresh();}
-   module=next;updateShell();if(module==='notes')await renderPanes();else if(module==='text')await showText();else await renderClipboard();await saveSession();}
-  catch(error){module=previous;updateShell();textModel.resume();if(module==='notes')await renderPanes();else if(module==='text')await showText();else await renderClipboard();throw error;}
-  finally{textModel.resume();switching=false;root.inert=false;}
+  if (switching || root.inert || next === module) {
+   return;
+  }
+  switching = true;
+  root.inert = true;
+  const previous = module;
+  try {
+   await model.flushAll();
+   await syncNotes();
+   textUI?.hide();
+   await textModel.suspend();
+   await clipboard.hide();
+   disposePanes();
+
+   // 只在重新激活对应模块时刷新其文档。
+   if (next === 'notes') {
+    await model.refresh();
+   } else if (next === 'text') {
+    textModel.resume();
+    await textModel.refresh();
+   }
+   module = next;
+   updateShell();
+   await showModule();
+   await saveSession();
+  } catch (error) {
+   module = previous;
+   updateShell();
+   textModel.resume();
+   await showModule();
+   throw error;
+  } finally {
+   textModel.resume();
+   switching = false;
+   root.inert = false;
+  }
  }
- async function hide(exit=false){
+
+ async function showModule() {
+  if (module === 'notes') {
+   await renderPanes();
+  } else if (module === 'text') {
+   await showText();
+  } else {
+   await clipboard.show();
+  }
+ }
+
+ async function hide(exit = false) {
   if (textModel.opening) {
    notify('正在打开文本文件，请完成文件选择后再隐藏或退出。');
    return;
   }
-  if(switching||root.inert||document.querySelector('dialog[open]'))return;switching=true;root.inert=true;
+  if (switching || root.inert || document.querySelector('dialog[open]')) {
+   return;
+  }
+  switching = true;
+  root.inert = true;
   drag?.cancel();
-  try{await model.flushAll();disposePanes();if(exit)textUI?.hide();else textUI?.pause();await textModel.suspend();await syncNotes();await saveSession();clipEpoch++;clipboardChunks=[];await repo.watchClipboard(false);document.getElementById('clipboard')!.replaceChildren();hidden=true;if(exit)await repo.exit();else await repo.hide();if(!desktop){hidden=false;root.inert=false;notify('桌面版会隐藏到悬浮入口。');await restored();}}
-  catch(e){hidden=false;textModel.resume();if(module==='notes')await renderPanes();else if(module==='text')await showText();else await renderClipboard();throw e;}
-  finally{switching=false;root.inert=false;if(!hidden&&module==='text')textUI?.focus();}
+  try {
+   await model.flushAll();
+   disposePanes();
+   if (exit) {
+    textUI?.hide();
+   } else {
+    textUI?.pause();
+   }
+   await textModel.suspend();
+   await syncNotes();
+   await saveSession();
+   await clipboard.hide();
+   hidden = true;
+   if (exit) {
+    await repo.exit();
+   } else {
+    await repo.hide();
+   }
+   if (!desktop) {
+    hidden = false;
+    root.inert = false;
+    notify('桌面版会隐藏到悬浮入口。');
+    await restored();
+   }
+  } catch (error) {
+   hidden = false;
+   textModel.resume();
+   await showModule();
+   throw error;
+  } finally {
+   switching = false;
+   root.inert = false;
+   if (!hidden && module === 'text') {
+    textUI?.focus();
+   }
+  }
  }
+
  let windowActionTail = Promise.resolve();
 
  function queueWindowAction(action: () => Promise<void>) {
@@ -466,7 +838,16 @@ async function main(){
 
  async function restored(){
   await waitForFileOperation();
-  hidden=false;textModel.resume();if(module==='clipboard')await renderClipboard();else if(module==='text'){await textModel.refresh();await showText();}else{await model.refresh();await renderPanes();}await refreshTree();await ready();
+  hidden = false;
+  textModel.resume();
+  if (module === 'text') {
+   await textModel.refresh();
+  } else if (module === 'notes') {
+   await model.refresh();
+  }
+  await showModule();
+  await refreshTree();
+  await ready();
  }
  async function ready() {
   if (!desktop) {
@@ -475,9 +856,22 @@ async function main(){
 
   await new Promise<void>(resolve => requestAnimationFrame(() => resolve()));
   const {invoke} = await import('@tauri-apps/api/core');
-  if (await invoke<boolean>('frontend_ready')) {
+  if (!await invoke<boolean>('frontend_ready')) {
+   return;
+  }
+  while (true) {
    await waitForFileOperation();
-   await openInTextWorkspace(() => textModel.openFiles(() => invoke('text_open_launch')));
+   const next = await invoke<LaunchFile | null>('open_next_file');
+   if (!next) {
+    return;
+   }
+   if (next.kind === 'error') {
+    report(next.error);
+   } else if (next.kind === 'markdown') {
+    await openOriginal(next.item, false);
+   } else {
+    await showLinkedText(next.result);
+   }
   }
  }
  async function configure(){
@@ -492,7 +886,7 @@ async function main(){
  document.getElementById('choose-root')!.onclick=()=>task(chooseRoot);
  document.getElementById('workspace-name')!.onclick=()=>{if(settings.root)selectRoot();else task(chooseRoot);};
  document.getElementById('new-note')!.onclick=()=>task(()=>create(false));
- document.getElementById('import-markdown')!.onclick = () => task(importMarkdown);
+ document.getElementById('import-markdown')!.onclick = () => task(addMarkdown);
  document.getElementById('new-folder')!.onclick=()=>task(()=>create(true));
  async function refreshActiveModule(){if(module==='notes')await model.refresh();else if(module==='text')await textModel.refresh();}
  document.getElementById('refresh')!.onclick=()=>task(async()=>{await refreshTree();await refreshActiveModule();});
@@ -505,20 +899,42 @@ async function main(){
  await subscribe('restored', () => { void queueWindowAction(restored); });
  await subscribe('request-hide',()=>task(()=>hide()));await subscribe('request-exit',()=>task(()=>hide(true)));
  await subscribe('text-lifecycle-error', () => { void queueWindowAction(restored); });
- await subscribe('clipboard-changed',()=>{if(module==='clipboard'&&!hidden)task(readClipboard);});
+ await subscribe('clipboard-changed', () => {
+  if (module === 'clipboard' && !hidden && !document.hidden) {
+   task(() => clipboard.refresh());
+  }
+ });
  await subscribe('settings-changed',()=>task(async()=>{settings=await repo.settings();updateShell();}));
  window.addEventListener('focus',refresh);
- document.addEventListener('visibilitychange',()=>{if(module==='clipboard')task(async()=>{if(document.hidden){clipEpoch++;clipboardChunks=[];await repo.watchClipboard(false);document.getElementById('clip-text')?.replaceChildren();}else if(!hidden){await repo.watchClipboard(true);await readClipboard();}});});
+ document.addEventListener('visibilitychange', () => {
+  if (module === 'clipboard' && !hidden) {
+   task(() => document.hidden ? clipboard.hide() : clipboard.show());
+  }
+ });
  updateShell();
  try{await textModel.restore();if(desktop&&textModel.warning)notify(textModel.warning);}catch(error){notify('文本草稿恢复需要处理：'+asFault(error).message);}
- if(settings.root){
+ if (settings.root || settings.references?.length || settings.sessionNotes?.length) {
   await refreshTree();
   for(const record of settings.session.panes.slice(0,2)){
-   try{const doc=await model.load(record.path);if(!model.panes.some(d=>key(d.path)===key(doc.path))){doc.mode=record.mode==='edit'?'edit':'preview';doc.cursor=record.cursor;doc.scroll=record.scroll;model.panes.push(doc);}}catch(e){notify(asFault(e).message);}
+   if (!settings.root && !externalNote(record.path)) {
+    continue;
+   }
+   try {
+    const doc = await model.load(record.path);
+    if (!model.panes.some(existing => key(existing.path) === key(doc.path))) {
+     doc.mode = record.mode === 'edit' ? 'edit' : 'preview';
+     doc.cursor = record.cursor;
+     doc.scroll = record.scroll;
+     model.panes.push(doc);
+    }
+   } catch (error) {
+    report(error, record.path);
+   }
   }
  }
  await syncNotes();
- if(module==='notes')await renderPanes();else if(module==='text')await showText();else await renderClipboard();
+ refreshReferences();
+ await showModule();
  if(settings.startupError)notify(settings.startupError);
  root.inert=false;
  if(module==='text')textUI?.focus();else if(module==='notes'){const doc=model.current();if(doc)editors.get(doc)?.view.focus();}

@@ -1,5 +1,5 @@
 import type {Repository,Settings,Note,Entry,FolderOrder,FolderAction,FolderResult} from './types';
-import {key,parent,basename,belongs} from './paths';
+import {key,parent,basename,belongs,externalNote} from './paths';
 import {applyFolderOrder} from './folder-tree';
 import {pickMarkdownFile} from './note-import';
 let demoRevision=0n;
@@ -9,6 +9,7 @@ const initial:Record<string,string>={
  '灵感/灵感收集.md':'# 灵感收集\n\n零散的想法，也值得被看见。\n\n- 为每一次阅读留下一个问题\n- 把复杂的问题拆成一页笔记\n\n[回到起点](../欢迎使用拾页.md)\n'
 };
 export function demoRepository():Repository{
+ const samples = ['今天的会议记录', '使用 Ctrl+Alt+Space 唤起拾页', '欢迎使用拾页'];
  let files:Record<string,string>={...initial}, folders=new Set<string>(['灵感']);
  let settings:Settings={root:'演示笔记',shortcut:'Control+Alt+Space',floating:true,floatX:40,floatY:180,session:{module:'notes',panes:[{path:'欢迎使用拾页.md',mode:'preview',cursor:0,scroll:0}],expanded:[]}};
  try {settings={...settings,...JSON.parse(localStorage.getItem('shiye-demo-settings')||'{}')};}catch{}
@@ -108,7 +109,15 @@ export function demoRepository():Repository{
    .filter(([p])=>!belongs(p,next)).map(([p,items])=>[p,items.filter(item=>!belongs(item,next))] as const);
   return Object.fromEntries(original.map(([p,items])=>[map(p),items.map(map)]));
  };
+ // 浏览器没有桌面文件授权，单独模拟外部原件，避免写入演示笔记库。
  const read=async(path:string):Promise<Note>=>{
+  if (externalNote(path)) {
+   const text = localStorage.getItem('shiye-demo-' + path);
+   if (text === null) {
+    throw {code: 'missing', message: '文件不存在：' + basename(path)};
+   }
+   return {path, text, version: text, size: new TextEncoder().encode(text).length};
+  }
   currentRoot();relative(path);syncContent();
   const p=canonical(path);if(!p)throw {code:'missing',message:'目标笔记已不存在。'};
   return {path:p,text:files[p],version:files[p],size:new TextEncoder().encode(files[p]).length};
@@ -176,15 +185,26 @@ export function demoRepository():Repository{
    writeOrder(order!);delete order!.warning;pending=false;return copyOrder();
   },
   read,
-  save:async(path,text,version)=>{const note=await read(path);if(note.version!==version)throw {code:'conflict',message:'磁盘内容已变化，请先处理冲突。'};files[note.path]=text;persist();return text;},
+  save: async (path, text, version) => {
+   const note = await read(path);
+   if (note.version !== version) {
+    throw {code: 'conflict', message: '磁盘内容已变化，请先处理冲突。'};
+   }
+   if (externalNote(path)) {
+    localStorage.setItem('shiye-demo-' + path, text);
+   } else {
+    files[note.path] = text;
+    persist();
+   }
+   return text;
+  },
   create:async(root,input,folder)=>{
    currentRoot();syncContent();validate(input);const actual=resolveFolder(root);
    const name=folder||input.toLowerCase().endsWith('.md')?input:input+'.md';const path=(actual?actual+'/':'')+name;
    if(canonical(path)||canonicalFolder(path))throw {code:'exists',message:'同名项目已存在。'};
    if(folder)folders.add(path);else files[path]='';persist();loadOrder();reconcile(actual,entries(actual));return path;
   },
-  importMarkdown: async destination => {
-    const workspace = currentRoot();
+  pickMarkdown: async () => {
     const selected = await pickMarkdownFile();
     if (!selected) {
       return null;
@@ -194,42 +214,36 @@ export function demoRepository():Repository{
       return fail('type', '请选择 Markdown（.md）文件。');
     }
     if (selected.name.toLowerCase().startsWith('.shiye-')) {
-      return fail('name', '文件名使用了内部保留前缀，请重命名后导入。');
+      return fail('name', '文件名使用了内部保留前缀，请重命名后再打开。');
     }
     if (selected.size > 64 * 1024 * 1024) {
-      return fail('large-limit', '笔记超过 64 MiB，无法导入。');
+      return fail('large-limit', '笔记超过 64 MiB，无法打开。');
     }
     const bytes = await selected.arrayBuffer();
     let text: string;
     try {
       text = new TextDecoder('utf-8', {fatal: true}).decode(bytes).replace(/\r\n/g, '\n');
     } catch {
-      return fail('encoding', '文件不是有效 UTF-8；请先转换编码后再导入。');
+      return fail('encoding', '文件不是有效 UTF-8；请先转换编码后再打开。');
     }
 
-    checkRoot(workspace);
-    syncContent();
-    const directory = resolveFolder(destination);
-    for (let index = 0; index < 10_000; index++) {
-      const name = index === 0
-        ? selected.name
-        : selected.name.slice(0, -3) + ' (' + index + ')' + selected.name.slice(-3);
-      validate(name);
-      const path = (directory ? directory + '/' : '') + name;
-      if (canonical(path) || canonicalFolder(path)) {
-        continue;
-      }
-      files[path] = text;
-      try {
-        persist();
-      } catch {
-        delete files[path];
-        return fail('io', '导入未能保存，示例存储可能已满，请释放空间后重试。');
-      }
-      return path;
+    const path = 'external:demo/' + selected.name;
+    const id = 'shiye-demo-' + path;
+    if (localStorage.getItem(id) === null) {
+      localStorage.setItem(id, text);
     }
-    return fail('exists', '同名文件过多，请重命名后再导入。');
+    return {path, location: '浏览器示例 / ' + selected.name};
   },
+  setNoteReference: async (path, keep) => {
+    const references = (settings.references ?? []).filter(item => item.path !== path);
+    if (keep) {
+      references.push({path, location: '浏览器示例 / ' + basename(path)});
+    }
+    settings.references = references;
+    localStorage.setItem('shiye-demo-settings', JSON.stringify(settings));
+    return references;
+  },
+  saveNoteCopy: async () => fail('desktop', '请在桌面版中另存原文件。'),
   rename:async(path,input)=>{
    currentRoot();syncContent();relative(path);validate(input);if(!path)fail('boundary','不能重命名笔记库根目录。');
    const isFolder=!!canonicalFolder(path),source=canonicalFolder(path)??canonical(path)??fail('missing','项目已不存在。');
@@ -250,6 +264,8 @@ export function demoRepository():Repository{
   configure:async(shortcut,floating,autostart)=>{if(autostart)fail('autostart','开机自启动仅 Windows 桌面版可用。');settings={...settings,shortcut,floating};localStorage.setItem('shiye-demo-settings',JSON.stringify(settings));return settings;},
   snapshot:async session=>{settings.session=session;localStorage.setItem('shiye-demo-settings',JSON.stringify(settings));},
   clipboard:async()=>({status:'text',text:'在这里查看当前复制的文字。\n\n桌面版会读取系统剪贴板；浏览器预览仅展示此示例。',truncated:false}),
+  clipboardHistory: async () => samples.map((preview, id) => ({id, preview, truncated: false})),
+  clipboardEntry: async id => ({status: 'text', text: samples[id], truncated: false}),
   watchClipboard:async()=>{},
   external:async url=>{window.open(url,'_blank','noopener,noreferrer');},
   hide:async()=>{document.dispatchEvent(new CustomEvent('demo-hidden'));},exit:async()=>{}

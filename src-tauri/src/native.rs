@@ -21,6 +21,8 @@ use windows_sys::Win32::{
 static APP: OnceLock<AppHandle> = OnceLock::new();
 static WINDOW: AtomicIsize = AtomicIsize::new(0);
 static WATCHING: AtomicBool = AtomicBool::new(false);
+static VIEW_VISIBLE: AtomicBool = AtomicBool::new(false);
+static UPDATES: OnceLock<std::sync::mpsc::SyncSender<()>> = OnceLock::new();
 struct Drag {
     down: bool,
     moved: bool,
@@ -146,8 +148,8 @@ unsafe extern "system" fn procedure(window: HWND, msg: u32, wp: WPARAM, lp: LPAR
         }
         WM_CLIPBOARDUPDATE => {
             if WATCHING.load(Ordering::SeqCst) {
-                if let Some(app) = APP.get() {
-                    let _ = app.emit_to("main", "clipboard-changed", ());
+                if let Some(updates) = UPDATES.get() {
+                    let _ = updates.try_send(());
                 }
             }
             0
@@ -223,7 +225,63 @@ pub fn visible(value: bool) {
         }
     }
 }
-pub fn watch(enabled: bool) -> Result<()> {
+pub fn start_history() -> Result<()> {
+    let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+    UPDATES
+        .set(sender)
+        .map_err(|_| Fault::new("clipboard", "剪贴板监听已初始化。"))?;
+    // 只在系统发出变化通知时读取。合并积压通知，避免拖慢悬浮入口所在的窗口线程。
+    std::thread::Builder::new()
+        .name("clipboard-history".into())
+        .spawn(move || {
+            while receiver.recv().is_ok() {
+                let mut result = clipboard();
+                for delay in [10, 30, 60] {
+                    if result.is_ok() {
+                        break;
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(delay));
+                    result = clipboard();
+                }
+                if let Some(app) = APP.get() {
+                    let state = app.state::<AppState>();
+                    {
+                        let mut history = state.clipboard.lock().unwrap();
+                        if !WATCHING.load(Ordering::SeqCst) {
+                            continue;
+                        }
+                        if let Ok((sequence, clip)) = result {
+                            history.record(sequence, Ok(clip));
+                        }
+                    }
+                    if VIEW_VISIBLE.load(Ordering::SeqCst) {
+                        let _ = app.emit_to("main", "clipboard-changed", ());
+                    }
+                }
+            }
+        })?;
+    watch(true)
+}
+
+pub fn clipboard_view(visible: bool) -> Result<()> {
+    VIEW_VISIBLE.store(visible, Ordering::SeqCst);
+    if visible && !WATCHING.load(Ordering::SeqCst) {
+        return Err(Fault::new(
+            "clipboard",
+            "剪贴板历史监听不可用，仍可手动刷新当前内容。",
+        ));
+    }
+    Ok(())
+}
+
+pub fn stop_history() {
+    let _ = watch(false);
+    if let Some(app) = APP.get() {
+        *app.state::<AppState>().clipboard.lock().unwrap() = Default::default();
+    }
+}
+
+fn watch(enabled: bool) -> Result<()> {
     if WATCHING.load(Ordering::SeqCst) == enabled {
         return Ok(());
     }
@@ -243,25 +301,28 @@ pub fn watch(enabled: bool) -> Result<()> {
     WATCHING.store(enabled, Ordering::SeqCst);
     Ok(())
 }
-#[derive(Serialize)]
+#[derive(Clone, Serialize)]
 pub struct Clipboard {
     pub status: String,
     pub text: String,
     pub truncated: bool,
 }
-pub fn clipboard() -> Result<Clipboard> {
+pub fn clipboard() -> Result<(u32, Clipboard)> {
     unsafe {
         if IsClipboardFormatAvailable(13) == 0 {
-            return Ok(Clipboard {
-                status: if CountClipboardFormats() == 0 {
-                    "empty"
-                } else {
-                    "unsupported"
-                }
-                .into(),
-                text: String::new(),
-                truncated: false,
-            });
+            return Ok((
+                GetClipboardSequenceNumber(),
+                Clipboard {
+                    status: if CountClipboardFormats() == 0 {
+                        "empty"
+                    } else {
+                        "unsupported"
+                    }
+                    .into(),
+                    text: String::new(),
+                    truncated: false,
+                },
+            ));
         }
         if OpenClipboard(null_mut()) == 0 {
             return Err(Fault::new(
@@ -296,23 +357,10 @@ pub fn clipboard() -> Result<Clipboard> {
             }
         }
         let _unlock = Unlock(data);
-        const LIMIT: usize = 1024 * 1024;
-        let units = std::slice::from_raw_parts(ptr, count.min(LIMIT + 2));
-        let terminated = units.contains(&0);
-        let mut text = String::with_capacity(4096);
-        let mut truncated = !terminated && count > units.len();
-        for c in char::decode_utf16(units.iter().copied().take_while(|c| *c != 0)) {
-            let c = c.unwrap_or(char::REPLACEMENT_CHARACTER);
-            if text.len() + c.len_utf8() > LIMIT {
-                truncated = true;
-                break;
-            }
-            text.push(c);
-        }
-        Ok(Clipboard {
-            status: if text.is_empty() { "empty" } else { "text" }.into(),
-            text,
-            truncated,
-        })
+        let units = std::slice::from_raw_parts(ptr, count.min(1024 * 1024 + 2));
+        Ok((
+            GetClipboardSequenceNumber(),
+            crate::clipboard_history::decode(units),
+        ))
     }
 }

@@ -38,6 +38,7 @@ function simulate(initial, previousDirectory = '', options = {}) {
       const a = Number(left), b = Number(right);
       return op === '=' ? a === b : op === '<>' ? a !== b : op === '>' ? a > b : a < b;
     }
+    if (op === '==') return left.toLowerCase() === right.toLowerCase();
     if (op === 'S!=') return left !== right;
     if (op === '!=') return left.toLowerCase() !== right.toLowerCase();
     throw new Error(`Unsupported condition ${parts.join(' ')}`);
@@ -106,7 +107,7 @@ function simulate(initial, previousDirectory = '', options = {}) {
             Object.assign(vars, registers.pop());
           }
         } else if (args[0] === 'System::Call') {
-          if (line.includes('RegOpenKeyExW')) {
+          if (line.includes('RegOpenKeyExW') || line.includes('RegCreateKeyExW')) {
             vars[line.includes('.r3') ? '3' : '0'] = options.failOpen ?? 0;
           } else if (line.includes('RegSetValueExW')) {
             vars['3'] = options.failWrite ?? 0;
@@ -138,6 +139,7 @@ test('template retains the locked upstream and only the documented patches', () 
   expected = expected.replace('      ${IfThen} $UpdateMode = 1 ${|} StrCpy $R1 "$R1 /UPDATE" ${|} ; append /UPDATE', '      ; This old uninstaller is part of a replacement install, including\n      ; same-version reinstalls. Direct uninstall.exe remains a normal uninstall.\n      StrCpy $R1 "$R1 /UPDATE"');
   expected = expected.replace('  !insertmacro SetContext\n\n  ${If} $INSTDIR', '  !insertmacro SetContext\n\n  Call ShiyeStartupSnapshot\n\n  ${If} $INSTDIR');
   expected = expected.replace(/  ; Removes the Autostart entry[\s\S]*?DeleteRegValue HKCU "Software\\Microsoft\\Windows\\CurrentVersion\\Run" "\$\{PRODUCTNAME\}"\n  \$\{EndIf\}/, '  ; The startup hook removes only our fixed Run value when its executable\n  ; matches this installation. Other copies and productName values are preserved.');
+  expected = expected.replace('; 7. Installation page', '!insertmacro ShiyeStartupOptions\n\n; 7. Installation page');
   assert.equal(template.slice(template.indexOf('Unicode true')), expected);
   assert.ok(template.indexOf('!define BUNDLEID') < template.indexOf('!include "{{installer_hooks}}"'));
   assert.match(template, /Function \.onInit[\s\S]*?Call ShiyeStartupSnapshot[\s\S]*?FunctionEnd/);
@@ -151,11 +153,16 @@ test('identity is compiled from the bundle identifier and cleanup checks UPDATE,
   assert.match(hooks, /!if "\$\{BUNDLEID\}" == "local\.shiye\.workbench"/);
   assert.match(hooks, /!else if "\$\{BUNDLEID\}" == "local\.shiye\.workbench\.startupqa"/);
   assert.match(hooks, /!error "Unsupported Shiye installer identity/);
-  assert.doesNotMatch(hooks, /ReadEnvStr|StartupApproved.*::|\$PassiveMode/);
+  assert.doesNotMatch(hooks, /ReadEnvStr|StartupApproved.*::/);
+  assert.match(hooks, /Page custom ShiyeStartupPage ShiyeStartupLeave/);
+  assert.match(hooks, /IfSilent shiye_skip_page[\s\S]*?\$PassiveMode = 1[\s\S]*?Call ShiyeStartupInteractiveDefault/);
+  assert.match(hooks, /NSD_CreateCheckbox.*开机自启动/);
+  assert.match(hooks, /NSD_SetState\} \$ShiyeStartupCheckbox \$ShiyeStartupChoice/);
+  assert.match(hooks, /NSD_GetState\} \$ShiyeStartupCheckbox \$ShiyeStartupChoice/);
   assert.match(hooks, /!macro NSIS_HOOK_POSTUNINSTALL\s+\$\{If\} \$UpdateMode <> 1\s+Call un\.ShiyeStartupCleanup/);
 });
 
-test('fresh/disabled installations and another registered copy remain unchanged', () => {
+test('disabled upgrades and another registered copy remain unchanged', () => {
   for (const initial of [null, { type: 1, command: command('D:\\另一 副本\\shiye.exe') }, { type: 2, command: command('C:\\old\\shiye.exe') }]) {
     const run = simulate(initial, 'C:\\old');
     run.call('ShiyeStartupSnapshot'); run.call('ShiyeStartupRelocate');
@@ -217,4 +224,73 @@ test('uninstall read/delete/readback failures report remaining or unconfirmed st
   }
   const run = simulate(initial, '', { failRead: 2, installDirectory: 'C:\\old' });
   assert.throws(() => run.call('un.ShiyeStartupCleanup'), /无法确认/); assert.equal(run.registry, null);
+});
+
+test('首次交互安装默认勾选，返回保留改选，静默和中止无新增注册', () => {
+  const run = simulate(null);
+  run.call('ShiyeStartupSnapshot');
+  run.call('ShiyeStartupInteractiveDefault');
+  assert.equal(run.vars.ShiyeStartupChoice, '1');
+  assert.equal(run.writes.length, 0);
+  run.call('ShiyeStartupRelocate');
+  assert.deepEqual(run.registry, {type: 1, command: command('C:\\新 目录\\拾页\\shiye.exe')});
+  assert.equal(run.writes.length, 1);
+
+  const cancel = simulate(null);
+  cancel.call('ShiyeStartupSnapshot');
+  cancel.call('ShiyeStartupInteractiveDefault');
+  cancel.vars.ShiyeStartupChoice = '0';
+  cancel.call('ShiyeStartupInteractiveDefault');
+  cancel.call('ShiyeStartupRelocate');
+  assert.equal(cancel.writes.length, 0);
+
+  const silent = simulate(null);
+  silent.call('ShiyeStartupSnapshot');
+  silent.call('ShiyeStartupRelocate');
+  assert.equal(silent.writes.length, 0);
+});
+
+test('升级初值沿用原开关，允许用户主动开启或关闭', () => {
+  const own = {type: 1, command: command('C:\\old\\shiye.exe')};
+  const disable = simulate(own, 'C:\\old');
+  disable.call('ShiyeStartupSnapshot');
+  disable.call('ShiyeStartupInteractiveDefault');
+  assert.equal(disable.vars.ShiyeStartupChoice, '1');
+  disable.vars.ShiyeStartupChoice = '0';
+  disable.call('ShiyeStartupRelocate');
+  assert.equal(disable.registry, null);
+  assert.deepEqual(disable.writes, [{delete: true}]);
+
+  const enable = simulate(null, 'C:\\old');
+  enable.call('ShiyeStartupSnapshot');
+  enable.call('ShiyeStartupInteractiveDefault');
+  assert.equal(enable.vars.ShiyeStartupChoice, '0');
+  enable.vars.ShiyeStartupChoice = '1';
+  enable.call('ShiyeStartupRelocate');
+  assert.equal(enable.registry.command, command('C:\\新 目录\\拾页\\shiye.exe'));
+});
+
+test('新装和改选不覆盖其他副本或安装期间发生的变更，失败明确反馈', () => {
+  const other = {type: 1, command: command('D:\\other\\shiye.exe')};
+  const own = {type: 1, command: command('C:\\old\\shiye.exe')};
+  for (const initial of [null, other, own]) {
+    const run = simulate(initial, initial ? 'C:\\old' : '', {changeAtRead: 2, changedValue: other});
+    run.call('ShiyeStartupSnapshot');
+    run.call('ShiyeStartupInteractiveDefault');
+    run.vars.ShiyeStartupChoice = initial === own ? '0' : '1';
+    run.call('ShiyeStartupRelocate');
+    assert.deepEqual(run.registry, other);
+    assert.equal(run.writes.length, 0);
+  }
+  const failed = simulate(own, 'C:\\old', {failDelete: 5});
+  failed.call('ShiyeStartupSnapshot');
+  failed.vars.ShiyeStartupChoice = '0';
+  assert.throws(() => failed.call('ShiyeStartupRelocate'), /无法关闭/);
+  assert.deepEqual(failed.registry, own);
+  for (const options of [{failOpen: 5}, {failRead: 2}, {failWrite: 5}, {failRead: 3}]) {
+    const fresh = simulate(null, '', options);
+    fresh.call('ShiyeStartupSnapshot');
+    fresh.call('ShiyeStartupInteractiveDefault');
+    assert.throws(() => fresh.call('ShiyeStartupRelocate'), /无法/);
+  }
 });

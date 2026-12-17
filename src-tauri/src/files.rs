@@ -1,3 +1,4 @@
+use crate::text_files::{file_identity, Identity};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::os::windows::fs::MetadataExt;
@@ -115,6 +116,33 @@ fn relative(path: &str) -> Result<PathBuf> {
     }
     Ok(result)
 }
+fn checked_file(path: &Path, identity: Option<&Identity>) -> Result<fs::File> {
+    let file = fs::File::open(path)?;
+    if let Some(expected) = identity {
+        if file_identity(&file)? != *expected {
+            return Err(Fault::new(
+                "authorization",
+                "原文件已被替换，请重新选择文件。",
+            ));
+        }
+    }
+    Ok(file)
+}
+
+fn checked_bytes(path: &Path, identity: Option<&Identity>) -> Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    checked_file(path, identity)?
+        .take(64 * 1024 * 1024 + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() > 64 * 1024 * 1024 {
+        return Err(Fault::new(
+            "large-limit",
+            "笔记超过 64 MiB，请使用外部编辑器处理。",
+        ));
+    }
+    Ok(bytes)
+}
+
 impl Workspace {
     pub fn new(root: &Path) -> Result<Self> {
         let root = fs::canonicalize(root)?;
@@ -184,8 +212,23 @@ impl Workspace {
         Ok(full)
     }
     pub fn read(&self, path: &str, allow_large: bool) -> Result<Note> {
+        self.read_checked(path, allow_large, None)
+    }
+
+    pub fn read_checked(
+        &self,
+        path: &str,
+        allow_large: bool,
+        identity: Option<&Identity>,
+    ) -> Result<Note> {
         let full = self.note_path(path)?;
         let size = fs::metadata(&full)?.len();
+        if size > 64 * 1024 * 1024 {
+            return Err(Fault::new(
+                "large-limit",
+                "笔记超过 64 MiB，请使用外部编辑器处理。",
+            ));
+        }
         if size > 2 * 1024 * 1024 && !allow_large {
             return Err(Fault::new(
                 "large",
@@ -195,17 +238,7 @@ impl Workspace {
                 ),
             ));
         }
-        // Refuse pathological allocations, including a file growing between stat and read.
-        let mut data = Vec::new();
-        fs::File::open(&full)?
-            .take(64 * 1024 * 1024 + 1)
-            .read_to_end(&mut data)?;
-        if data.len() > 64 * 1024 * 1024 {
-            return Err(Fault::new(
-                "large-limit",
-                "笔记超过 64 MiB，请使用外部编辑器处理。",
-            ));
-        }
+        let data = checked_bytes(&full, identity)?;
         let raw = std::str::from_utf8(&data).map_err(|_| {
             Fault::new("encoding", "文件不是有效 UTF-8；请先在外部编辑器转换编码。")
         })?;
@@ -217,8 +250,19 @@ impl Workspace {
         })
     }
     pub fn save(&self, path: &str, text: &str, expected: &str) -> Result<String> {
+        self.save_checked(path, text, expected, None)
+            .map(|(version, _)| version)
+    }
+
+    pub fn save_checked(
+        &self,
+        path: &str,
+        text: &str,
+        expected: &str,
+        identity: Option<&Identity>,
+    ) -> Result<(String, Option<Identity>)> {
         let full = self.note_path(path)?;
-        let current = fs::read(&full)?;
+        let current = checked_bytes(&full, identity)?;
         if version(&current) != expected {
             return Err(Fault::new(
                 "conflict",
@@ -244,14 +288,17 @@ impl Workspace {
             .tempfile_in(full.parent().unwrap())?;
         temp.write_all(output.as_bytes())?;
         temp.as_file().sync_all()?;
-        if version(&fs::read(&full)?) != expected {
+        let next_identity = identity
+            .map(|_| file_identity(temp.as_file()))
+            .transpose()?;
+        if version(&checked_bytes(&full, identity)?) != expected {
             return Err(Fault::new(
                 "conflict",
                 "保存前磁盘文件再次变化，已保留你的修改。",
             ));
         }
         temp.persist(&full).map_err(|e| Fault::from(e.error))?;
-        Ok(version(output.as_bytes()))
+        Ok((version(output.as_bytes()), next_identity))
     }
     pub fn create(&self, parent: &str, input: &str, folder: bool) -> Result<String> {
         validate_name(input)?;

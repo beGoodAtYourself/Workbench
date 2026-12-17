@@ -1,4 +1,4 @@
-/** 浏览器预览只将选中文件复制到示例存储，桌面版使用原生文件选择框。 */
+/** 浏览器只能取得示例内容，桌面版由原生选择器授权原文件。 */
 export function pickMarkdownFile(): Promise<File | null> {
   return new Promise(resolve => {
     const input = document.createElement('input');

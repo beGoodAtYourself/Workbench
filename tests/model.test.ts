@@ -43,6 +43,26 @@ describe('two-pane document transactions',()=>{
   await expect(model.closeRight()).rejects.toMatchObject({code:'io'});expect(model.panes.length).toBe(2);await model.closeRight();expect(model.panes.map(d=>d.path)).toEqual(['A.md']);
  });
 });
+
+it('外部原件丢失时保留未保存内容，重复刷新只通知一次', async () => {
+ const {model, files, save} = setup();
+ const path = 'external:grant/A.md';
+ files.set(path, '原文');
+ model.onMissing = vi.fn();
+ await model.select(path);
+ const doc = model.current();
+ model.edit(doc, '未保存');
+ files.delete(path);
+ await model.refresh();
+ await model.refresh();
+ await vi.advanceTimersByTimeAsync(550);
+ expect(model.onMissing).toHaveBeenCalledTimes(1);
+ expect(model.onMissing).toHaveBeenCalledWith(path);
+ expect(doc.text).toBe('未保存');
+ expect(doc.dirty).toBe(true);
+ expect(save).not.toHaveBeenCalled();
+});
+
 describe('save and external changes',()=>{
  it('ignores a stale refresh after a newer edit has already saved',async()=>{
   const {model,read,files}=setup();await model.select('A.md');const doc=model.current(),old=deferred<Note>();read.mockImplementationOnce(()=>old.promise);

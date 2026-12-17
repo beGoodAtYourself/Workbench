@@ -1,9 +1,11 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 mod app;
 mod autostart;
+mod clipboard_history;
 mod commands;
 mod files;
 mod folder_order;
+mod local_links;
 mod native;
 mod note_import;
 mod settings;

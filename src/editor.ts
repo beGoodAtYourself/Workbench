@@ -5,7 +5,7 @@ import {editorBase} from './editor-base';
 import {markdown} from '@codemirror/lang-markdown';
 import {syntaxTree,syntaxHighlighting} from '@codemirror/language';
 import {Lexer} from 'marked';
-import {makeLink,basename} from './paths';
+import {makeLink,basename,externalNote} from './paths';
 import type {Document} from './model';
 import {codeDescriptions,tokenHighlighter} from './code-languages';
 import {formatTransaction,type FormatAction,type FormatOptions} from './formatting';
@@ -41,6 +41,9 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
     dragover:event=>{if(event.dataTransfer?.types.includes('application/x-shiye-note')){event.preventDefault();event.dataTransfer.dropEffect='link';return true;}return false;},
     drop:(event,view)=>{
      const target=event.dataTransfer?.getData('application/x-shiye-note');if(!target)return false;event.preventDefault();
+     if (externalNote(doc.path)) {
+      return true;
+     }
      const pos=view.posAtCoords({x:event.clientX,y:event.clientY})??view.state.selection.main.head;
      const text=makeLink(doc.path,target);view.dispatch({changes:{from:pos,insert:text},selection:{anchor:pos+text.length}});view.focus();return true;
     }

@@ -14,13 +14,18 @@ export async function repository(): Promise<Repository> {
   read:(path,allowLarge=false)=>invoke('read_note',{path,allowLarge}),
   save:(path,text,version)=>invoke('save_note',{path,text,version}),
   create:(parent,name,folder)=>invoke('create_entry',{parent,name,folder}),
-  importMarkdown: parent => invoke('import_markdown', {parent}),
+  pickMarkdown: () => invoke('pick_markdown'),
+  setNoteReference: (path, keep) => invoke('set_note_reference', {path, keep}),
+  saveNoteCopy: text => invoke('save_note_copy', {text}),
   rename:(path,name)=>invoke('rename_entry',{path,name}),
   recycle:path=>invoke('recycle_entry',{path}),
   image:path=>invoke('read_image',{path}),
   configure:(shortcut,floating,autostart)=>invoke('update_settings',{shortcut,floating,autostart:autostart??null}),
   snapshot:(snapshot:Snapshot)=>invoke('save_snapshot',{snapshot}),
-  clipboard:()=>invoke('read_clipboard'),watchClipboard:enabled=>invoke('watch_clipboard',{enabled}),
+  clipboard: () => invoke('read_clipboard'),
+  clipboardHistory: () => invoke('clipboard_history'),
+  clipboardEntry: id => invoke('clipboard_entry', {id}),
+  watchClipboard: enabled => invoke('watch_clipboard', {enabled}),
   external:url=>invoke('open_external',{url}),hide:()=>invoke('hide_window'),exit:()=>invoke('exit_app')
  };
 }

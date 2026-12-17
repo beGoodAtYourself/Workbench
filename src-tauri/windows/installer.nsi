@@ -408,6 +408,8 @@ Var AppStartMenuFolder
 !endif
 !insertmacro MUI_PAGE_STARTMENU Application $AppStartMenuFolder
 
+!insertmacro ShiyeStartupOptions
+
 ; 7. Installation page
 !insertmacro MUI_PAGE_INSTFILES
 

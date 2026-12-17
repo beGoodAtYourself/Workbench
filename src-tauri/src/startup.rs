@@ -33,7 +33,12 @@ impl Launch {
     }
 }
 
-/// 文件由宿主保管，直到主窗口恢复完毕并切入文本编辑器。
+pub fn markdown(path: &Path) -> bool {
+    path.extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("md"))
+}
+
+/// 文件由宿主保管，主窗口就绪后按接收顺序逐一领取。
 #[derive(Default)]
 pub struct PendingFiles {
     pub paths: Vec<PathBuf>,
@@ -41,6 +46,13 @@ pub struct PendingFiles {
 }
 
 impl PendingFiles {
+    pub fn take_next(&mut self) -> Option<PathBuf> {
+        if self.paths.is_empty() {
+            return None;
+        }
+        Some(self.paths.remove(0))
+    }
+
     pub fn activate(&mut self, launch: Launch) -> bool {
         const MAX_PENDING: usize = 12;
         let Launch::Show(paths) = launch else {
@@ -88,6 +100,29 @@ mod tests {
                 cwd.join("-a.txt")
             ])
         );
+    }
+
+    #[test]
+    fn system_files_use_the_last_extension_and_keep_order() {
+        let mut pending = PendingFiles::default();
+        let paths = [
+            "a.MD",
+            "b.md.bak",
+            "README",
+            "目录/笔 记.mD",
+            "a.markdown",
+            "file.log",
+        ];
+        pending.activate(Launch::Show(paths.iter().map(PathBuf::from).collect()));
+        for (path, expected) in paths
+            .into_iter()
+            .zip([true, false, false, true, false, false])
+        {
+            let file = pending.take_next().unwrap();
+            assert_eq!(file, Path::new(path));
+            assert_eq!(markdown(&file), expected);
+        }
+        assert!(pending.take_next().is_none());
     }
 
     #[test]
