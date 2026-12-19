@@ -33,7 +33,7 @@ export function fileLink(source: string, target: string): string {
   return makeLink(from.slice(3), to.slice(3));
 }
 
-export type Destination =
+type Destination =
   | {kind: 'external'; url: string}
   | {kind: 'note'; path: string; fragment: string}
   | {kind: 'local'; target: string; fragment: string};

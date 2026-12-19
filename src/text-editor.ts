@@ -10,12 +10,15 @@ import {TextSearchClient} from './text-search-client';
 import {replacementFor,type SearchOptions,type SearchResult,type SearchScope} from './text-search';
 import {MAX_TEXT_LENGTH,type TextEncoding,type TextEol,type TextRecord} from './text-types';
 
-export interface OutputFormat {encoding:TextEncoding;eol:TextEol}
+interface OutputFormat {
+ encoding: TextEncoding;
+ eol: TextEol;
+}
 const initialFormat=Facet.define<OutputFormat,OutputFormat>({combine:values=>values[0]??{encoding:'utf8',eol:'crlf'}});
 export const setOutputFormat=StateEffect.define<OutputFormat>();
 export const outputFormat=StateField.define<OutputFormat>({create:state=>state.facet(initialFormat),update:(value,tr)=>{for(const effect of tr.effects)if(effect.is(setOutputFormat))value=effect.value;return value;}});
 export function outputFormatHistory(format:OutputFormat):Extension{return [initialFormat.of(format),outputFormat,invertedEffects.of(tr=>tr.effects.some(effect=>effect.is(setOutputFormat))?[setOutputFormat.of(tr.startState.field(outputFormat))]:[])];}
-export type TextLanguageCapabilities=Readonly<{comment:boolean;fold:boolean;commentReason:string;foldReason:string}>;
+type TextLanguageCapabilities=Readonly<{comment:boolean;fold:boolean;commentReason:string;foldReason:string}>;
 function unavailableCapabilities(reason:string):TextLanguageCapabilities{return {comment:false,fold:false,commentReason:reason+'，不提供代码注释',foldReason:reason+'，不提供代码折叠'};}
 export function textLanguageCapabilities(state:EditorState,support?:LanguageSupport):TextLanguageCapabilities{
  if(!support||isFallbackSupport(support))return unavailableCapabilities(support?'语言资源加载失败，已使用纯文本':'纯文本模式');
@@ -29,7 +32,6 @@ export interface TextEditorCallbacks {
  onEdit:(text:string,highlights?:readonly TextHighlight[])=>void;onHighlights?:(marks:readonly TextHighlight[])=>void;canHighlight?:(marks:readonly TextHighlight[],length:number)=>boolean;onSelection?:(cursor:number,anchor:number,scroll:number)=>void;onFocus?:()=>void;
  onSave?:(as?:boolean)=>void;onSearch?:(replace:boolean)=>void;onFindNext?:(backward:boolean)=>void;onGoTo?:()=>void;
  onFormat?:(encoding:TextEncoding,eol:TextEol)=>void;onNotice?:(message:string)=>void;canEdit?:(text:string)=>boolean;
- onSearchResult?:(result:SearchResult|null)=>void;
  onCapabilitiesChange?:(capabilities:TextLanguageCapabilities)=>void;
 }
 export type TextEditorCommand='undo'|'redo'|'duplicateLine'|'indent'|'outdent'|'comment'|'fold'|'unfold'|'selectAll';
@@ -52,7 +54,13 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
  const hasCapability=(name:'comment'|'fold')=>{if(capabilities[name])return true;notice(name==='comment'?capabilities.commentReason:capabilities.foldReason);return false;};
  const publishSelection=()=>{if(disposed||paused)return;const selection=view.state.selection.main;callbacks.onSelection?.(selection.head,selection.anchor,view.scrollDOM.scrollTop);};
  const validEdit=(text:string)=>{if(disposed||paused)return false;if(text.length>MAX_TEXT_LENGTH){notice('正文超出会话上限，操作未执行');return false;}try{return callbacks.canEdit?.(text)??true;}catch(error){notice(error instanceof Error?error.message:'正文超出会话上限');return false;}};
- function resetSearch(){searchGeneration++;pendingSearch=null;client.cancel();searchResult=null;matchIndex=-1;callbacks.onSearchResult?.(null);}
+ function resetSearch() {
+  searchGeneration++;
+  pendingSearch = null;
+  client.cancel();
+  searchResult = null;
+  matchIndex = -1;
+ }
  function settingsExtension():Extension{return [EditorState.tabSize.of(options.tabSize),indentUnit.of(options.indentWithTabs?'\t':' '.repeat(options.tabSize)),options.wrap?EditorView.lineWrapping:[]];}
  // 短暂隐藏只保留文档状态和静态样式；仍移除解析、装饰与搜索插件。
  // 样式定义不含正文或监听，保留相同 facet 可避免恢复时重写整份样式表。
@@ -143,7 +151,10 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
   searchResult=null;matchIndex=-1;view.dispatch({effects:repaintSearch.of(null)});
   const promise=client.run(doc.id,revision,text,searchOptions).then(result=>{
    if(disposed||paused||generation!==searchGeneration||view.state.doc!==snapshot||doc.revision!==revision)return {...result,status:'cancelled' as const,matches:[],changes:undefined};
-   searchResult=result;matchIndex=-1;callbacks.onSearchResult?.(result);view.dispatch({effects:repaintSearch.of(null)});return result;
+   searchResult = result;
+   matchIndex = -1;
+   view.dispatch({effects: repaintSearch.of(null)});
+   return result;
   }).finally(()=>{if(pendingSearch?.promise===promise)pendingSearch=null;});
   pendingSearch={snapshot,revision,generation,key,promise};return promise;
  }
@@ -169,7 +180,11 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
   pendingSearch=null;
   const snapshot=view.state.doc,revision=doc.revision,generation=++searchGeneration,result=await client.run(doc.id,revision,text,searchOptions,replacement);
   if(disposed||paused||generation!==searchGeneration||view.state.doc!==snapshot||doc.revision!==revision)return 0;
-  if(result.status!=='ok'||!result.changes){searchResult=result;callbacks.onSearchResult?.(result);notice(result.message??'替换未执行');return 0;}
+  if (result.status !== 'ok' || !result.changes) {
+   searchResult = result;
+   notice(result.message ?? '替换未执行');
+   return 0;
+  }
   const changes=view.state.changes(result.changes),nextText=changes.apply(snapshot).toString();if(!validEdit(nextText))return 0;
   const scope=searchOptions.scope;view.dispatch({changes,selection:scope?{anchor:changes.mapPos(scope.from,-1),head:changes.mapPos(scope.to,1)}:undefined,annotations:[isolateHistory.of('full'),Transaction.userEvent.of('input.replace.all')]});
   const count=result.matches.length;if(!disposed&&searchOptions)void search(searchOptions);return count;
@@ -183,10 +198,10 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
   view.dispatch({effects:setTextHighlights.of(after),annotations:isolateHistory.of('full')});view.focus();return true;
  }
  return {view,search,find,replaceCurrent,replaceAll,setLanguage,setOptions,setFormat,command,paint,
-  getHighlights:()=>view.state.field(textHighlights),
   getText:()=>text,
   getCapabilities:()=>capabilities,
-  position:()=>editorPosition(view.state),getSearchResult:()=>searchResult,getSearchScope:()=>searchOptions?.scope,
+  position: () => editorPosition(view.state),
+  getSearchScope: () => searchOptions?.scope,
   selectionScope():SearchScope|null{const selection=view.state.selection.main;if(view.state.selection.ranges.length>1)notice('限定范围仅使用主选区');return selection.empty?null:{from:selection.from,to:selection.to};},
   clearSearch(){searchOptions=null;resetSearch();if(!disposed&&!paused)view.dispatch({effects:repaintSearch.of(null)});},
   focus(){if(!disposed&&!paused)view.focus();},
@@ -223,4 +238,3 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
   }
  };
 }
-export type TextEditor=ReturnType<typeof textEditor>;

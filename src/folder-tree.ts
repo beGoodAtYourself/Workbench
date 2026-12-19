@@ -78,7 +78,7 @@ function validRelative(path: string): boolean {
     path.split('/').every(part => !!part && part !== '.' && part !== '..' && !/[. ]$/.test(part)));
 }
 
-export type FolderDropIntent = Omit<FolderAction, 'root' | 'revision'>;
+type FolderDropIntent = Omit<FolderAction, 'root' | 'revision'>;
 
 /** 拖动按树的层级计算，落点提交后仍由宿主复核。 */
 export function folderDropIntent(

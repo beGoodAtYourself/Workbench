@@ -6,9 +6,9 @@ import type {TextCommit,TextEncoding,TextEol,TextFile,TextOpenResult,TextRecord,
 import {MAX_TEXT_LENGTH,MAX_TEXT_TABS} from './text-types';
 import {key} from './paths';
 
-export type TextCloseChoice='save'|'discard'|'cancel';
-export type TextClosePrompt=(doc:TextDocument)=>Promise<TextCloseChoice>;
-export type TextPreferences=Partial<Pick<TextRecord,'cursor'|'anchor'|'scroll'|'language'|'tabSize'|'indentWithTabs'|'wrap'|'encoding'|'eol'>>;
+type TextCloseChoice='save'|'discard'|'cancel';
+type TextClosePrompt=(doc:TextDocument)=>Promise<TextCloseChoice>;
+type TextPreferences=Partial<Pick<TextRecord,'cursor'|'anchor'|'scroll'|'language'|'tabSize'|'indentWithTabs'|'wrap'|'encoding'|'eol'>>;
 const fault=(code:string,message:string):Fault=>({code,message});
 const encodings=supportedTextEncodings;
 const eols=new Set(['lf','crlf','cr','mixed']);

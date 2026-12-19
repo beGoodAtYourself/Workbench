@@ -15,7 +15,7 @@ export function diskLocation(root: string | null, path: string): string {
   return [base, path.replaceAll('/', '\\')].filter(Boolean).join('\\');
 }
 
-export function referencePath(root: string | null, item: NoteReference): string {
+function referencePath(root: string | null, item: NoteReference): string {
   const prefix = root && key(root).replace(/\/+$/, '') + '/';
   return prefix && key(item.location).startsWith(prefix)
     ? item.location.slice(prefix.length).replaceAll('\\', '/')

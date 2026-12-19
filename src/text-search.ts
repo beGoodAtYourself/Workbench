@@ -1,11 +1,19 @@
+import {MAX_TEXT_LENGTH} from './text-types';
+
 export interface SearchScope {from:number;to:number}
 export interface SearchOptions {query:string;regex?:boolean;caseSensitive?:boolean;wholeWord?:boolean;dotAll?:boolean;scope?:SearchScope}
-export interface SearchMatch {from:number;to:number;captures:(string|undefined)[];groups?:Record<string,string|undefined>}
-export interface SearchChange {from:number;to:number;insert:string}
+interface SearchMatch extends SearchScope {
+ captures: (string | undefined)[];
+ groups?: Record<string, string | undefined>;
+}
+interface SearchChange extends SearchScope {
+ insert: string;
+}
 export interface SearchRequest {documentId:string;revision:number;generation:number;text:string;options:SearchOptions;replacement?:string}
-export type SearchStatus='ok'|'invalid'|'limit'|'timeout'|'cancelled'|'error';
+type SearchStatus='ok'|'invalid'|'limit'|'timeout'|'cancelled'|'error';
 export interface SearchResult {documentId:string;revision:number;generation:number;status:SearchStatus;matches:SearchMatch[];scope:SearchScope;changes?:SearchChange[];message?:string}
-export const SEARCH_TIMEOUT=1500,MAX_SEARCH_MATCHES=10_000,MAX_SEARCH_LENGTH=16*1024*1024;
+export const SEARCH_TIMEOUT = 1500;
+export const MAX_SEARCH_MATCHES = 10_000;
 const word=/[\p{L}\p{N}_]/u;
 function previousPoint(text:string,at:number){const last=text.charCodeAt(at-1);return text.slice(at-(last>=0xdc00&&last<=0xdfff&&at>1?2:1),at);}
 function nextPoint(text:string,at:number){const value=text.codePointAt(at);return value===undefined?'':String.fromCodePoint(value);}
@@ -46,7 +54,9 @@ export function executeSearch(request:SearchRequest,clock:()=>number=()=>perform
    if(clock()-start>SEARCH_TIMEOUT)return {...base,status:'timeout',matches:[],message:'替换计算超过 1,500 毫秒，全文未改变'};
    const insert=replacementFor(item,request.replacement,!!options.regex);length+=insert.length-(item.to-item.from);changes.push({from:item.from,to:item.to,insert});
   }
-  if(length>MAX_SEARCH_LENGTH)return {...base,status:'limit',changes:undefined,message:'替换后的正文超出会话上限，全文未改变'};
+  if (length > MAX_TEXT_LENGTH) {
+   return {...base, status: 'limit', changes: undefined, message: '替换后的正文超出会话上限，全文未改变'};
+  }
   base.changes=changes;
  }
  return base;

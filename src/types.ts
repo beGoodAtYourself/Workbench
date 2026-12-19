@@ -29,7 +29,11 @@ export interface TreeItem {
 }
 export interface FolderOrder { unavailable?: boolean; items?: Record<string, TreeItem>; root: string; revision: string; parents: Record<string, string[]>; warning?: string }
 export interface FolderAction { root: string; revision: string; source: string; parent: string; anchor?: string; placement: 'before' | 'after' | 'inside' | 'reset' }
-export interface FolderResult { path: string; moved: boolean; order: FolderOrder; warning?: string }
+interface FolderResult {
+  path: string;
+  moved: boolean;
+  order: FolderOrder;
+}
 export interface Repository {
   settings(): Promise<Settings>;
   autostart(): Promise<AutostartStatus>;

@@ -55,7 +55,7 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
  }
  const toolbar=formatToolbar(parent,view,format);updateToolbar=toolbar.update;
  requestAnimationFrame(()=>{if(!disposed)view.scrollDOM.scrollTop=doc.scroll;});
- return {view,format,
+ return {view,
  insertLink(text: string, x: number, y: number) {
   if (disposed) {
    return;

@@ -3,7 +3,8 @@ import type {ChangeDesc} from '@codemirror/state';
 export const highlightColors=[['yellow','黄色'],['green','绿色'],['blue','蓝色'],['pink','粉色']] as const;
 export type HighlightColor=typeof highlightColors[number][0];
 export interface TextHighlight {from:number;to:number;color:HighlightColor}
-export const MAX_HIGHLIGHTS=256,MAX_SESSION_HIGHLIGHTS=1024;
+const MAX_HIGHLIGHTS = 256;
+export const MAX_SESSION_HIGHLIGHTS = 1024;
 export function validHighlights(value:unknown,length:number):value is TextHighlight[]{
  if(!Array.isArray(value)||value.length>MAX_HIGHLIGHTS)return false;
  let end=0;

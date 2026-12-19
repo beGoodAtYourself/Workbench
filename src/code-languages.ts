@@ -44,7 +44,11 @@ export function textLanguageForPath(path:string|null):string{
 }
 export const tokenHighlighter=classHighlighter;
 export const MAX_HIGHLIGHT_LENGTH=100_000;
-export type CodeToken={from:number;to:number;classes:string};
+type CodeToken = {
+ from: number;
+ to: number;
+ classes: string;
+};
 // The caller owns the text and lifetime. No document text or trees are cached here.
 export async function codeTokens(text:string,info:string,cancelled:()=>boolean=()=>false):Promise<CodeToken[]>{
  const language=codeLanguage(info);

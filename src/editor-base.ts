@@ -2,7 +2,10 @@ import {EditorState,type Extension} from '@codemirror/state';
 import {drawSelection,highlightActiveLine,highlightActiveLineGutter,lineNumbers} from '@codemirror/view';
 import {history} from '@codemirror/commands';
 export function editorBase():Extension[]{return [lineNumbers(),drawSelection(),highlightActiveLine(),highlightActiveLineGutter(),history({minDepth:100})];}
-export interface HistoryMeter {changes:number;bytes:number}
+interface HistoryMeter {
+ changes: number;
+ bytes: number;
+}
 export function measureHistory(meter:HistoryMeter,inserted:number){meter.changes++;meter.bytes+=inserted;return meter.changes>=200||meter.bytes>4*1024*1024;}
 export function editorPosition(state:EditorState){const head=state.selection.main.head,line=state.doc.lineAt(head);return {line:line.number,column:Array.from(line.text.slice(0,head-line.from)).length+1};}
 export function lineColumnPosition(state:EditorState,line:number,column=1){

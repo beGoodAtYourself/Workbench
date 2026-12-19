@@ -24,8 +24,10 @@ const shapes:Record<string,string>={
  edit:'m4 16 11-11 4 4-11 11H4z M13 7l4 4',eye:'M2 12s4-7 10-7 10 7 10 7-4 7-10 7S2 12 2 12z M12 9a3 3 0 1 0 0 6 3 3 0 0 0 0-6',
  close:'m6 6 12 12 M18 6 6 18',clip:'M8 5H5v16h14V5h-3 M8 3h8v5H8z M8 12h8 M8 16h5',
  settings:'M12 8a4 4 0 1 0 0 8 4 4 0 0 0 0-8 M9 3h6l1 3 3 1 2 5-2 5-3 1-1 3H9l-1-3-3-1-2-5 2-5 3-1z',
- hide:'M5 12h14',chevron:'m9 5 7 7-7 7',more:'M5 12h1 M11 12h1 M17 12h1',check:'m5 12 4 4L19 6',link:'m9 15 6-6 M7 17l-1 1a4 4 0 0 1-6-6l5-5a4 4 0 0 1 6 0 M17 7l1-1a4 4 0 0 1 6 6l-5 5a4 4 0 0 1-6 0',
- split:'M3 4h18v16H3z M12 4v16',arrow:'M5 12h14 m-5-5 5 5-5 5'
+ hide: 'M5 12h14',
+ chevron: 'm9 5 7 7-7 7',
+ more: 'M5 12h1 M11 12h1 M17 12h1',
+ split: 'M3 4h18v16H3z M12 4v16'
 };
 function icon(name:string){return '<svg aria-hidden="true" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"><path d="'+(shapes[name]||shapes.note)+'"/></svg>';}
 function button(id:string,label:string,image:string,cls='icon-button'){return '<button id="'+id+'" class="'+cls+'" title="'+label+'" aria-label="'+label+'">'+icon(image)+(cls.includes('text-button')?'<span>'+label+'</span>':'')+'</button>';}
