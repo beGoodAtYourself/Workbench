@@ -485,7 +485,7 @@ impl TextStore {
             })
             .cloned())
     }
-    fn owning_note(&self, path: &Path, identity: &Identity) -> Option<String> {
+    pub(crate) fn owning_note(&self, path: &Path, identity: &Identity) -> Option<String> {
         self.notes
             .iter()
             .find(|owner| {
@@ -543,19 +543,15 @@ impl TextStore {
     pub fn clear_notes(&mut self) {
         self.notes.clear();
     }
-    pub fn notes_moved(&mut self, source: &Path, target: &Path, root: &Path) {
+    pub fn note_renamed(&mut self, source: &Path, target: &Path, path: &str) {
         for note in &mut self.notes {
-            if let Ok(suffix) = note.path.strip_prefix(source) {
-                note.path = target.join(suffix);
-                if let Ok(relative) = note.path.strip_prefix(root) {
-                    note.relative = relative.to_string_lossy().replace('\\', "/");
-                }
-                if let Ok(identity) = text_files::identity(&note.path) {
-                    note.identity = identity;
-                }
+            if note.path == source {
+                note.path = target.to_path_buf();
+                note.relative = path.to_owned();
             }
         }
     }
+
     pub fn notes_recycled(&mut self, path: &Path) {
         self.notes.retain(|note| !note.path.starts_with(path));
     }

@@ -1,6 +1,6 @@
 import {describe,expect,it} from 'vitest';
 import {Lexer} from 'marked';
-import {makeLink,normalize,resolveLink,resolveImage,slug} from '../src/paths';
+import {fileLink,makeLink,normalize,resolveLink,resolveImage,slug} from '../src/paths';
 describe('portable Markdown links',()=>{
  it.each(['资料/API 说明.md','资料/[草稿](v2)#100%.md','中文 空格/😀笔记.md'])('round trips %s',target=>{
   const link=makeLink('项目/计划.md',target),token=Lexer.lexInline(link)[0];expect(token.type).toBe('link');if(token.type==='link')expect(resolveLink('项目/计划.md',token.href)).toEqual({kind:'note',path:target,fragment:''});
@@ -38,3 +38,10 @@ it.each(['file://host/x.pdf', 'external:fake/x.md', '%5C%5Cserver/a', 'a.txt%3As
     expect(() => resolveLink('external:test/原件.md', href)).toThrow();
   }
 );
+
+it('从真实文件位置计算相对链接，拒绝跨盘和内部标识', () => {
+  expect(fileLink('D:/资料/项目/计划.md', 'd:/资料/参考/API 说明.md'))
+    .toBe('[API 说明](../%E5%8F%82%E8%80%83/API%20%E8%AF%B4%E6%98%8E.md)');
+  expect(() => fileLink('D:/a.md', 'E:/b.md')).toThrow('不同盘符');
+  expect(() => fileLink('D:/a.md', 'external:id/b.md')).toThrow();
+});

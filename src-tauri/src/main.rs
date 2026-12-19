@@ -8,6 +8,7 @@ mod folder_order;
 mod local_links;
 mod native;
 mod note_import;
+mod note_operations;
 mod settings;
 mod startup;
 mod text_annotations;

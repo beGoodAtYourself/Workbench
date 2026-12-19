@@ -10,6 +10,13 @@ const PREFIX: &str = "external:";
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Reference {
+    #[serde(
+        rename = "fileKey",
+        default,
+        skip_deserializing,
+        skip_serializing_if = "Option::is_none"
+    )]
+    file_key: Option<String>,
     pub path: String,
     pub location: String,
     identity: Identity,
@@ -27,6 +34,13 @@ pub fn missing(error: Fault, location: &str) -> Fault {
 }
 
 impl Settings {
+    pub fn tree_settings(mut self) -> Self {
+        for item in &mut self.references {
+            item.file_key = Some(item.identity.key());
+        }
+        self
+    }
+
     fn reference(&self, path: &str) -> Option<&Reference> {
         self.references
             .iter()
@@ -93,6 +107,7 @@ impl Settings {
                 let path = ws.rel(&full);
                 ws.resolve(&path)?;
                 return Ok(Reference {
+                    file_key: None,
                     path,
                     location,
                     identity,
@@ -105,7 +120,10 @@ impl Settings {
             .chain(&self.session_notes)
             .chain(&self.temporary_notes)
             .find(|item| {
-                item.identity == identity && path_key(Path::new(&item.location)) == path_key(&full)
+                item.identity == identity
+                    && (path_key(Path::new(&item.location)) == path_key(&full)
+                        || text_files::identity(Path::new(&item.location))
+                            .is_ok_and(|id| id == identity))
             })
         {
             return Ok(item.clone());
@@ -113,6 +131,7 @@ impl Settings {
 
         let path = format!("{PREFIX}{}/{name}", crate::text_session::nonce());
         let item = Reference {
+            file_key: None,
             path,
             location,
             identity,
@@ -148,6 +167,17 @@ impl Settings {
         Ok(())
     }
 
+    pub fn pinned_path(&self, full: &Path) -> Option<String> {
+        let key = path_key(full);
+        self.references
+            .iter()
+            .find(|record| {
+                path_key(Path::new(&record.location)) == key
+                    && text_files::identity(full).is_ok_and(|id| id == record.identity)
+            })
+            .map(|record| record.path.clone())
+    }
+
     pub fn note_source(&self, path: &str) -> Result<Source> {
         if !external(path) {
             let root = self
@@ -166,7 +196,7 @@ impl Settings {
         }
         let item = self
             .reference(path)
-            .ok_or_else(|| Fault::new("authorization", "外部笔记授权失效，请重新添加。"))?;
+            .ok_or_else(|| Fault::new("authorization", "笔记授权失效，请重新添加。"))?;
         let full = ordinary_path(Path::new(&item.location), true)
             .map_err(|e| missing(e, &item.location))?;
         let identity = text_files::identity(&full)?;
@@ -196,6 +226,10 @@ pub struct Source {
 }
 
 impl Source {
+    pub fn canonical_relative(&self) -> &str {
+        &self.relative
+    }
+
     pub fn read(&self, allow_large: bool) -> Result<Note> {
         let Some(item) = &self.reference else {
             return self.ws.read(&self.relative, allow_large);
@@ -267,6 +301,27 @@ impl AppState {
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn different_names_for_one_file_reuse_the_verified_reference() {
+        let base = tempfile::tempdir().unwrap();
+        let original = base.path().join("正文.md");
+        let alias = base.path().join("别名.md");
+        fs::write(&original, "内容").unwrap();
+        fs::hard_link(&original, &alias).unwrap();
+        let mut settings = Settings::default();
+        let path = settings.select_markdown(&original).unwrap().path;
+        settings.set_reference(&path, true).unwrap();
+        assert_eq!(settings.select_markdown(&alias).unwrap().path, path);
+        assert_eq!(settings.references.len(), 1);
+        let listed = Workspace::new(base.path()).unwrap().list("").unwrap();
+        let view = settings.clone().tree_settings();
+        let key = &view.references[0].file_key;
+        assert!(key.is_some());
+        assert_eq!(listed.len(), 2);
+        assert!(listed.iter().all(|entry| &entry.file_key == key));
+        assert!(settings.references[0].file_key.is_none());
+    }
 
     #[test]
     fn opens_original_without_copy_and_keeps_identity_across_restart() {

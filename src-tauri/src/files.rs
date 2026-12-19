@@ -36,6 +36,8 @@ impl From<std::io::Error> for Fault {
 #[derive(Clone, Serialize, Deserialize, Debug)]
 #[serde(rename_all = "camelCase")]
 pub struct Note {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub alias: Option<String>,
     pub path: String,
     pub text: String,
     pub version: String,
@@ -43,6 +45,8 @@ pub struct Note {
 }
 #[derive(Clone, Serialize, Debug)]
 pub struct Entry {
+    #[serde(rename = "fileKey", skip_serializing_if = "Option::is_none")]
+    pub file_key: Option<String>,
     pub path: String,
     pub name: String,
     pub kind: String,
@@ -143,6 +147,10 @@ fn checked_bytes(path: &Path, identity: Option<&Identity>) -> Result<Vec<u8>> {
     Ok(bytes)
 }
 
+pub fn recycle_note(full: &Path) -> Result<()> {
+    trash::delete(full).map_err(|e| Fault::new("trash", format!("无法移至回收站：{e}")))
+}
+
 impl Workspace {
     pub fn new(root: &Path) -> Result<Self> {
         let root = fs::canonicalize(root)?;
@@ -187,7 +195,21 @@ impl Workspace {
                 continue;
             }
             if meta.is_dir() || (meta.is_file() && name.to_lowercase().ends_with(".md")) {
+                // 只请求元数据，避免展开目录时读取笔记正文。
+                let file_key = if meta.is_file() {
+                    use std::os::windows::fs::OpenOptionsExt;
+                    fs::OpenOptions::new()
+                        .access_mode(0)
+                        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+                        .open(item.path())
+                        .ok()
+                        .and_then(|file| file_identity(&file).ok())
+                        .map(|id| id.key())
+                } else {
+                    None
+                };
                 entries.push(Entry {
+                    file_key,
                     path: self.rel(&item.path()),
                     name,
                     kind: if meta.is_dir() { "folder" } else { "note" }.into(),
@@ -243,6 +265,7 @@ impl Workspace {
             Fault::new("encoding", "文件不是有效 UTF-8；请先在外部编辑器转换编码。")
         })?;
         Ok(Note {
+            alias: None,
             path: self.rel(&full),
             text: raw.trim_start_matches('\u{feff}').replace("\r\n", "\n"),
             version: version(&data),
@@ -324,6 +347,7 @@ impl Workspace {
         }
         Ok(self.rel(&target))
     }
+    #[cfg(test)]
     pub fn rename(&self, path: &str, input: &str) -> Result<String> {
         if path.is_empty() {
             return Err(Fault::new("boundary", "不能重命名笔记根目录。"));
@@ -340,9 +364,10 @@ impl Workspace {
         if target.exists() && fs::canonicalize(&target)? != source {
             return Err(Fault::new("exists", "同名文件或文件夹已存在。"));
         }
-        fs::rename(&source, &target)?;
+        move_no_replace(&source, &target)?;
         Ok(self.rel(&target))
     }
+    #[cfg(test)]
     pub fn move_folder(&self, path: &str, parent: &str, anchor: Option<&str>) -> Result<String> {
         let source = self.resolve(path)?;
         let destination = self.resolve(parent)?;
@@ -370,9 +395,10 @@ impl Workspace {
         let target = destination.join(source.file_name().unwrap());
         // MoveFileExW with flags=0 rejects an existing target at the actual rename, including
         // a file or directory created after validation. Never enable replacement or copy/delete fallback.
-        move_directory_no_replace(&source, &target)?;
+        move_no_replace(&source, &target)?;
         Ok(self.rel(&target))
     }
+    #[cfg(test)]
     pub fn recycle(&self, path: &str) -> Result<()> {
         if path.is_empty() {
             return Err(Fault::new("boundary", "不能删除笔记根目录。"));
@@ -417,7 +443,7 @@ impl Workspace {
     }
 }
 
-fn move_directory_no_replace(source: &Path, target: &Path) -> Result<()> {
+pub fn move_no_replace(source: &Path, target: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
     let source: Vec<u16> = source.as_os_str().encode_wide().chain(Some(0)).collect();
     let target: Vec<u16> = target.as_os_str().encode_wide().chain(Some(0)).collect();
@@ -596,7 +622,7 @@ mod tests {
         assert!(!target.exists());
         // Another process creates an empty target after prevalidation, before the actual syscall.
         fs::create_dir(&target).unwrap();
-        assert!(move_directory_no_replace(&source, &target).is_err());
+        assert!(move_no_replace(&source, &target).is_err());
         assert!(target.is_dir());
         assert!(fs::read_dir(&target).unwrap().next().is_none());
         assert_eq!(fs::read(source.join("payload.bin")).unwrap(), [0, 255, 12]);
@@ -667,7 +693,7 @@ mod tests {
         fs::write(&source, b"source\r\n").unwrap();
         assert!(!target.exists());
         fs::write(&target, b"created by another process").unwrap();
-        assert!(move_directory_no_replace(&source, &target).is_err());
+        assert!(move_no_replace(&source, &target).is_err());
         assert_eq!(fs::read(&source).unwrap(), b"source\r\n");
         assert_eq!(fs::read(&target).unwrap(), b"created by another process");
         fs::remove_file(&target).unwrap();

@@ -89,7 +89,7 @@ test('new folders append, application renames retain rank, and external changes 
  await page.locator('#workspace-name').click();await page.locator('#new-folder').click();await page.getByLabel('名称',{exact:true}).fill('Z');
  await page.getByRole('button',{name:'创建文件夹',exact:true}).click();await expect.poll(()=>visibleRootFolders(page)).toEqual(['C','A','B','归档','项目','Z']);
  await rename(page,'A','ZZ');await expect.poll(()=>visibleRootFolders(page)).toEqual(['C','ZZ','B','归档','项目','Z']);
- await page.evaluate(()=>{const folders=JSON.parse(localStorage.getItem('shiye-demo-folders')!) as string[];localStorage.setItem('shiye-demo-folders',JSON.stringify(folders.filter(path=>path!=='B'&&path!=='ZZ').concat('AA','D')));});
+ await page.evaluate(()=>{const folders=JSON.parse(localStorage.getItem('shiye-demo-folders')!) as string[];localStorage.setItem('shiye-demo-folders',JSON.stringify(folders.filter(path=>path!=='B'&&path!=='A').concat('AA','D')));});
  await page.locator('#refresh').click();await expect.poll(()=>visibleRootFolders(page)).toEqual(['C','归档','项目','Z','AA','D']);
  await page.reload();await expect.poll(()=>visibleRootFolders(page)).toEqual(['C','归档','项目','Z','AA','D']);
 });
@@ -105,19 +105,20 @@ test('moving into a folder and back to the root retains the entire subtree',asyn
  const before=await files(page);await startDrag(page,'项目/资料');await pointAt(page,folder(page,'归档'),'inside');
  await expect(folder(page,'归档')).toHaveAttribute('data-folder-drop','inside');await expect(page.locator('.drag-ghost')).toContainText('移动到 归档');
  await page.screenshot({path:'.qa/folder-drop-inside.png'});await page.mouse.up();await confirmMove(page,'项目/资料','归档/资料');
- await expect(folder(page,'归档/资料')).toBeVisible();expect(await storedFolders(page)).not.toContain('项目/资料');
- for(const [path,text] of Object.entries(before).filter(([path])=>path.startsWith('项目/资料/')))expect((await files(page))['归档/资料/'+path.slice('项目/资料/'.length)]).toBe(text);
- expect((await savedOrder(page))['归档']).toEqual(['归档/已有','归档/资料']);
+ await expect(folder(page,'归档/资料')).toBeVisible();expect(await storedFolders(page)).toContain('项目/资料');
+ expect(await files(page)).toEqual(before);
+ expect((await savedOrder(page))['归档']).toEqual(['归档/已有','项目/资料']);
  await drop(page,'归档/资料','','inside');await confirmMove(page,'归档/资料','资料');await expect(folder(page,'资料')).toBeVisible();
- for(const [path,text] of Object.entries(before).filter(([path])=>path.startsWith('项目/资料/')))expect((await files(page))['资料/'+path.slice('项目/资料/'.length)]).toBe(text);
- expect((await savedOrder(page))[''].at(-1)).toBe('资料');expect((await storedFolders(page)).some(path=>path.startsWith('归档/资料'))).toBe(false);
+ expect(await files(page)).toEqual(before);
+ expect((await savedOrder(page))[''].at(-1)).toBe('项目/资料');
+ expect(await storedFolders(page)).toEqual(initialFolders);
  await page.reload();await expect(folder(page,'资料')).toBeVisible();
 });
 
 test('a cross-parent insertion line moves beside the anchor instead of into it',async({page})=>{
  await drop(page,'项目/资料','归档','before');await confirmMove(page,'项目/资料','资料');
- await expect.poll(()=>visibleRootFolders(page)).toEqual(['A','B','C','资料','归档','项目']);expect(await storedFolders(page)).toContain('资料/子目录');
- expect(await storedFolders(page)).not.toContain('归档/资料');expect((await files(page))['资料/A.md']).toBe(initialFiles['项目/资料/A.md']);
+ await expect.poll(()=>visibleRootFolders(page)).toEqual(['A','B','C','资料','归档','项目']);expect(await storedFolders(page)).toContain('项目/资料/子目录');
+ expect(await storedFolders(page)).not.toContain('归档/资料');expect(await files(page)).toEqual(initialFiles);
 });
 
 test('the keyboard menu exposes ordering boundaries and the destination picker cancels safely',async({page})=>{
@@ -146,12 +147,12 @@ test('destination selection shows the final path and cancelling either dialog ke
  expect(await storedFolders(page)).toEqual(foldersBefore);await expect(folder(page,'项目/资料')).toBeVisible();
 });
 
-test('a destination name created during confirmation fails without merging or overwriting',async({page})=>{
+test('同名分组并列显示，不合并或覆盖磁盘目录',async({page})=>{
  await drop(page,'项目/资料','归档','inside');await expect(page.locator('dialog')).toBeVisible();
  await page.evaluate(()=>{const folders=JSON.parse(localStorage.getItem('shiye-demo-folders')!) as string[];folders.push('归档/资料');localStorage.setItem('shiye-demo-folders',JSON.stringify(folders));const files=JSON.parse(localStorage.getItem('shiye-demo-files')!);files['归档/资料/保护.md']='必须保留';localStorage.setItem('shiye-demo-files',JSON.stringify(files));});
- await confirmMove(page,'项目/资料','归档/资料');await expect(page.locator('#toast')).toContainText('同名');
+ await confirmMove(page,'项目/资料','归档/资料');await expect(folder(page, '归档/资料')).toHaveCount(2);
  const after=await files(page);expect(after['项目/资料/A.md']).toBe(initialFiles['项目/资料/A.md']);expect(after['归档/资料/保护.md']).toBe('必须保留');expect(after['归档/资料/A.md']).toBeUndefined();
- await expect(folder(page,'项目/资料')).toBeVisible();
+ await expect(folder(page,'项目/资料')).toHaveCount(0);
 });
 
 test('a removed insertion anchor is rejected after confirmation without moving the source',async({page})=>{
@@ -161,14 +162,14 @@ test('a removed insertion anchor is rejected after confirmation without moving t
  expect(await storedFolders(page)).toContain('项目/资料');expect((await files(page))['资料/A.md']).toBeUndefined();
 });
 
-test('moved panes retain mode and undo history, autosave only at new paths, and restore together',async({page})=>{
+test('移动分组后双窗格保留编辑历史，自动保存到原路径并可恢复',async({page})=>{
  await openTwoNotes(page);const panes=page.locator('.note-pane');
  for(let index=0;index<2;index++){
   const pane=panes.nth(index);await pane.getByRole('button',{name:'编辑模式',exact:true}).click();const editor=pane.locator('.cm-content');
   await editor.click();await editor.press('Control+End');await editor.press('Enter');await editor.pressSequentially(index===0?'Left marker':'Right marker');
  }
  await drop(page,'项目/资料','归档','inside');await confirmMove(page,'项目/资料','归档/资料');
- await expect(panes.nth(0).locator('.note-title small')).toContainText('归档/资料');await expect(panes.nth(1).locator('.note-title small')).toContainText('归档/资料/子目录');
+ await expect(panes.nth(0).locator('.note-title small')).toContainText('项目/资料');await expect(panes.nth(1).locator('.note-title small')).toContainText('项目/资料/子目录');
  await expect(panes.locator('.cm-content')).toHaveCount(2);await expect(panes.locator('.save-state')).toHaveText(['已保存到本地','已保存到本地']);
  await page.screenshot({path:'.qa/folder-moved-split.png'});
  for(let index=0;index<2;index++){
@@ -177,15 +178,15 @@ test('moved panes retain mode and undo history, autosave only at new paths, and 
   await editor.press('Control+y');expect(await source(editor)).toContain(marker);await editor.press('Control+End');await editor.press('Enter');await editor.pressSequentially('New path');
  }
  await expect(panes.locator('.save-state')).toHaveText(['已保存到本地','已保存到本地']);
- const after=await files(page);expect(after['归档/资料/A.md']).toContain('Left marker\nNew path');expect(after['归档/资料/子目录/B.md']).toContain('Right marker\nNew path');
- expect(Object.keys(after).some(path=>path.startsWith('项目/资料/'))).toBe(false);
+ const after=await files(page);expect(after['项目/资料/A.md']).toContain('Left marker\nNew path');expect(after['项目/资料/子目录/B.md']).toContain('Right marker\nNew path');
+ expect(Object.keys(after).some(path=>path.startsWith('归档/资料/'))).toBe(false);
  await page.reload();await expect(page.locator('.note-pane .cm-content')).toHaveCount(2);await expect(page.locator('.note-pane').nth(0).locator('.cm-content')).toContainText('Left marker');
  await expect(page.locator('.note-pane').nth(1).locator('.cm-content')).toContainText('Right marker');
  await page.locator('.note-pane').nth(0).getByRole('button',{name:'显示模式',exact:true}).click();await page.locator('.note-pane').nth(0).getByRole('link',{name:'继续阅读',exact:true}).click();
- await expect(page.locator('.note-pane')).toHaveCount(2);await expect(page.locator('.note-pane').nth(1).locator('.note-title small')).toContainText('归档/资料/子目录');
+ await expect(page.locator('.note-pane')).toHaveCount(2);await expect(page.locator('.note-pane').nth(1).locator('.note-title small')).toContainText('项目/资料/子目录');
 });
 
-test('a dirty save conflict blocks the folder move and keeps the current editor buffer',async({page})=>{
+test('保存冲突不影响分组调整，保留当前编辑缓冲',async({page})=>{
  await page.getByRole('link',{name:'打开资料',exact:true}).click();const pane=page.locator('.note-pane').nth(1);await pane.getByRole('button',{name:'编辑模式',exact:true}).click();
  await pane.locator('.cm-content').fill('本地未保存修改');
  await page.evaluate(()=>{const files=JSON.parse(localStorage.getItem('shiye-demo-files')!);files['项目/资料/A.md']='外部程序修改';localStorage.setItem('shiye-demo-files',JSON.stringify(files));});
@@ -246,17 +247,28 @@ test('a pure ordering write failure keeps the previous visible and persisted ord
  await page.reload();await expect.poll(()=>visibleRootFolders(page)).toEqual(['A','B','C','归档','项目']);
 });
 
-for(const failure of ['order','snapshot'] as const){
- test('a moved folder keeps its new paths when '+failure+' persistence fails and retry succeeds',async({page})=>{
-  await openTwoNotes(page);await failStorage(page,failure);await drop(page,'项目/资料','归档','inside');await confirmMove(page,'项目/资料','归档/资料');
-  const warning=page.locator('.folder-status');await expect(warning).toBeVisible();await expect(warning).toContainText(failure==='order'?'顺序未保存':'恢复记录未保存');
-  await expect(page.locator('.note-pane').nth(0).locator('.note-title small')).toContainText('归档/资料');await expect(page.locator('.note-pane').nth(1).locator('.note-title small')).toContainText('归档/资料/子目录');
-  const moved=await files(page);expect(moved['归档/资料/A.md']).toBe(initialFiles['项目/资料/A.md']);expect(moved['项目/资料/A.md']).toBeUndefined();
-  await page.evaluate(()=>{(window as typeof window&{folderStorageFailure:string}).folderStorageFailure='';});
-  await warning.getByRole('button',{name:'重试保存',exact:true}).click();await expect(warning).toBeHidden();expect(await files(page)).toEqual(moved);
-  expect((await savedOrder(page))['归档']).toEqual(['归档/已有','归档/资料']);
-  await expect.poll(()=>page.evaluate(()=>JSON.parse(localStorage.getItem('shiye-demo-settings')!).session.panes.map((pane:{path:string})=>pane.path))).toEqual(['归档/资料/A.md','归档/资料/子目录/B.md']);
-  await page.reload();await expect(page.locator('.note-pane')).toHaveCount(2);await expect(page.locator('.note-pane').nth(0).locator('.note-title small')).toContainText('归档/资料');
+for (const failure of ['order', 'snapshot'] as const) {
+ test('跨组调整的持久化失败可恢复 ' + failure, async ({page}) => {
+  await openTwoNotes(page);
+  await failStorage(page, failure);
+  await drop(page, '项目/资料', '归档', 'inside');
+  await confirmMove(page, '项目/资料', '归档/资料');
+  if (failure === 'order') {
+   await expect(page.locator('#toast')).toContainText('未能保存');
+   await expect(folder(page, '项目/资料')).toBeVisible();
+  } else {
+   const warning = page.locator('.folder-status');
+   await expect(warning).toContainText('恢复记录未保存');
+   await page.evaluate(() => {
+    (window as typeof window & {folderStorageFailure: string}).folderStorageFailure = '';
+   });
+   await warning.getByRole('button', {name: '重试保存'}).click();
+   await expect(warning).toBeHidden();
+   await page.reload();
+   await expect(folder(page, '归档/资料')).toBeVisible();
+   await expect(page.locator('.note-pane')).toHaveCount(2);
+  }
+  expect(await files(page)).toEqual(initialFiles);
  });
 }
 
@@ -308,6 +320,7 @@ test('a move at the expansion limit selects the visible destination without open
  await picker.getByRole('button',{name:'进入文件夹 归档',exact:true}).click();await picker.getByRole('button',{name:'移到此目录',exact:true}).click();
  await confirmMove(page,'资料','归档/资料');await expect(page.locator('#toast')).toContainText('展开已达 300 个上限');
  await expect(folder(page,'归档')).toHaveAttribute('aria-selected','true');await expect(folder(page,'归档')).toHaveAttribute('aria-expanded','false');await expect(folder(page,'归档/资料')).toHaveCount(0);
- expect((await files(page))['归档/资料/A.md']).toBe('保留正文');expect((await files(page))['资料/A.md']).toBeUndefined();
+ expect((await files(page))['资料/A.md']).toBe('保留正文');
+ expect((await files(page))['归档/资料/A.md']).toBeUndefined();
  expect(await page.evaluate(()=>JSON.parse(localStorage.getItem('shiye-demo-settings')!).session.expanded.length)).toBe(300);
 });

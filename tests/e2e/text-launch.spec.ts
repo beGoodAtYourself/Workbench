@@ -40,6 +40,10 @@ test.beforeEach(async ({page}) => {
        return {generation: (args.value as {generation: number}).generation, token: 'checkpoint'};
       case 'frontend_ready':
        return pending.length > 0;
+      case 'folder_order':
+       return {root: '', revision: '1', parents: {}};
+      case 'save_tree_layout':
+       return args.order;
       case 'set_note_reference':
        if (args.path !== 'external:unique/会议.MD') {
         throw new Error('目标不是当前外部笔记');
@@ -126,7 +130,7 @@ test('无库启动与混合批次逐项显示，系统打开不添加引用', as
  await page.goto('/?markdown');
  await expect(page.locator('.article')).toContainText('原始正文');
  await expect(page.locator('#nav-notes')).toHaveClass(/selected/);
- await expect(page.locator('.reference-row')).toHaveCount(0);
+ await expect(page.locator('.tree-row[data-path="会议.MD"]')).toHaveCount(0);
  await expect(page.locator('.note-title small')).toContainText('工作 文件');
  await page.evaluate(() => window.dispatchEvent(new CustomEvent('test-second-launch', {
   detail: ['text', 'missing', 'markdown']
@@ -136,7 +140,7 @@ test('无库启动与混合批次逐项显示，系统打开不添加引用', as
  await page.getByRole('dialog').getByRole('button', {name: '关闭'}).click();
  await expect(page.locator('#nav-notes')).toHaveClass(/selected/);
  await expect(page.locator('.note-pane')).toHaveCount(1);
- await expect(page.locator('.reference-row')).toHaveCount(0);
+ await expect(page.locator('.tree-row[data-path="会议.MD"]')).toHaveCount(0);
  await page.locator('#nav-text').click();
  await expect(page.locator('.text-tabs [role=tab]')).toHaveCount(1);
 });
@@ -144,17 +148,18 @@ test('无库启动与混合批次逐项显示，系统打开不添加引用', as
 test('右键打开的外部笔记直接添加到侧栏，移除后仍保留编辑窗格', async ({page}) => {
   await page.goto('/?markdown');
   const add = page.getByRole('button', {name: '添加到笔记', exact: true});
-  const row = page.locator('.reference-row');
+  const row = page.locator('.tree-row[data-path="会议.MD"]');
   await expect(add).toBeVisible();
   await page.getByRole('button', {name: '编辑模式'}).click();
   const body = page.locator('.cm-content');
   await body.fill('保留这段临时编辑');
   await add.click();
   await expect(row).toHaveCount(1);
-  await expect(row).toContainText('会议.MD');
+  await expect(row).toHaveAttribute('title', 'D:\\工作 文件\\会议.MD');
   await expect(add).toBeHidden();
   await expect(body).toHaveText('保留这段临时编辑');
-  await page.getByRole('button', {name: '移除引用 会议.MD'}).click();
+  await row.click({button: 'right'});
+  await page.getByRole('button', {name: '从树中移除'}).click();
   await expect(row).toHaveCount(0);
   await expect(add).toBeVisible();
   await expect(body).toHaveText('保留这段临时编辑');
@@ -175,7 +180,7 @@ test('点击本地链接才请求授权，取消或打开图片和 PDF 保留原
   await expect(page.getByRole('dialog')).toContainText('工作 文件');
   await page.getByRole('button', {name: '关闭', exact: true}).click();
   await expect(page.locator('.note-pane')).toHaveCount(1);
-  await expect(page.locator('.reference-row')).toHaveCount(0);
+  await expect(page.locator('.tree-row[data-path="会议.MD"]')).toHaveCount(0);
   await expect(page.locator('.article')).toContainText('原始正文');
 });
 
@@ -184,7 +189,7 @@ test('已授权的本地笔记分屏打开，文本链接进入文本编辑并�
   await page.getByRole('link', {name: '笔记'}).click();
   await expect(page.locator('.note-pane')).toHaveCount(2);
   await expect(page.locator('.note-pane').last()).toContainText('详情');
-  await expect(page.locator('.reference-row')).toHaveCount(0);
+  await expect(page.locator('.tree-row[data-path="会议.MD"]')).toHaveCount(0);
   await page.getByRole('link', {name: '日志'}).click();
   await expect(page.locator('#nav-text')).toHaveClass(/selected/);
   await expect(page.getByRole('textbox', {name: '运行.log 文本编辑器'})).toContainText('日志正文');

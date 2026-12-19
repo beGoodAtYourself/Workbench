@@ -1,10 +1,12 @@
 import {afterEach,beforeEach,describe,expect,it,vi} from 'vitest';
 import {applyFolderOrder,folderDropIntent} from '../src/folder-tree';
 import {demoRepository} from '../src/demo';
+import {withNoteTree, type DiskRepository} from '../src/note-tree';
 import type {Entry,FolderAction,Repository} from '../src/types';
 
 const folder=(path:string):Entry=>({path,name:path.split('/').at(-1)!,kind:'folder'});
 const note=(path:string):Entry=>({...folder(path),kind:'note'});
+const names = (entries: Entry[]) => entries.map(item => item.name);
 const paths=(entries:Entry[])=>entries.map(item=>item.path);
 
 describe('folder ordering and drop intent',()=>{
@@ -66,11 +68,63 @@ const move=(repo:Repository,source:string,parent:string)=>action(repo,{source,pa
 beforeEach(()=>{storage=new MemoryStorage();vi.stubGlobal('localStorage',storage);vi.stubGlobal('location',{search:''});});
 afterEach(()=>vi.unstubAllGlobals());
 
+describe('统一树中的文件操作失败', () => {
+ const path = 'external:ref/计划.md';
+
+ function fixture() {
+  const file = {path, location: 'E:/资料/计划.md', fileKey: '1:2'};
+  const settings = {root: 'D:/笔记库', references: [file]};
+  const order = {
+   root: settings.root,
+   revision: '1',
+   parents: {项目: [path]},
+   items: {[path]: {at: '项目'}}
+  };
+  const disk = {
+   settings: vi.fn(async () => settings),
+   folderOrder: vi.fn(async () => structuredClone(order)),
+   list: vi.fn(async (group: string) => group ? [] : [folder('项目')]),
+   saveLayout: vi.fn(),
+   setNoteReference: vi.fn(),
+   recycle: vi.fn(),
+   read: vi.fn(async () => ({path, text: '未改动', version: '1', size: 9}))
+  };
+  const repo = withNoteTree(disk as unknown as DiskRepository);
+  return {disk, repo, order};
+ }
+
+ it('目录离线时仍能通过原分组访问单独添加的原件，不写回缺失的排序', async () => {
+  const {disk, repo, order} = fixture();
+  disk.list.mockRejectedValue({code: 'io', message: '目录离线'});
+  expect(paths(await repo.list(''))).toEqual(['项目']);
+  expect(paths(await repo.list('项目'))).toEqual([path]);
+  expect((await repo.read(path)).text).toBe('未改动');
+  expect((await repo.folderOrder()).unavailable).toBe(true);
+  expect((await repo.folderOrder()).parents).toEqual(order.parents);
+  expect(disk.saveLayout).not.toHaveBeenCalled();
+ });
+
+ it('回收站拒绝操作时保留原件引用、布局和内容', async () => {
+  const {disk, repo, order} = fixture();
+  disk.recycle.mockRejectedValue({code: 'trash', message: '回收站不可用'});
+  await expect(repo.recycle(path)).rejects.toMatchObject({code: 'trash'});
+  expect(disk.recycle).toHaveBeenCalledExactlyOnceWith(path);
+  expect(disk.saveLayout).not.toHaveBeenCalled();
+  expect(disk.setNoteReference).not.toHaveBeenCalled();
+  expect(await repo.folderOrder()).toEqual(order);
+  expect(paths(await repo.list('项目'))).toEqual([path]);
+  expect((await repo.read(path)).text).toBe('未改动');
+ });
+});
+
 describe('demo folder repository',()=>{
- it('persists custom order and empty folders across repository reloads',async()=>{
-  const repo=seed();await reorder(repo,'C','A');await repo.create('','D',true);
-  expect(paths(await demoRepository().list(''))).toEqual(['C','A','B','D']);
-  expect((await demoRepository().folderOrder()).parents['']).toEqual(['C','A','B','D']);
+ it('新增空分组持久化且不创建磁盘目录', async () => {
+  const repo = seed();
+  await reorder(repo, 'C', 'A');
+  const id = await repo.create('', 'D', true);
+  expect(names(await demoRepository().list(''))).toEqual(['C', 'A', 'B', 'D']);
+  expect((await demoRepository().folderOrder()).parents['']).toEqual(['C', 'A', 'B', id]);
+  expect(JSON.parse(storage.values.get('shiye-demo-folders')!)).toEqual(['A', 'B', 'C']);
  });
  it('isolates orders by normalized root and rejects previous workspace requests',async()=>{
   const repo=seed();await repo.workspace('C:\\Notes');await reorder(repo,'C','A');const stale=await repo.folderOrder();
@@ -114,30 +168,56 @@ describe('demo folder repository',()=>{
   await expect(repo.list('A')).rejects.toMatchObject({code:'missing'});expect((await repo.folderOrder()).parents.A).toBeDefined();
   await repo.list('');expect((await repo.folderOrder()).parents.A).toBeUndefined();
  });
- it('maps folder rename and descendant sequences while default parents follow the new name',async()=>{
-  const repo=seed(['A','A/one','A/two','B','C']);await reorder(repo,'A/two','A/one');
-  await repo.rename('A','Z');expect(paths(await repo.list(''))).toEqual(['B','C','Z']);
-  expect((await repo.folderOrder()).parents.Z).toEqual(['Z/two','Z/one']);
-  await reorder(repo,'Z','B');await repo.rename('Z','Y');expect(paths(await repo.list(''))).toEqual(['Y','B','C']);
+ it('从树中移除后刷新仍隐藏，再次添加到另一组时保留原件', async () => {
+  const repo = seed(['A', 'B'], {'A/a.md': '原件'});
+  await repo.setNoteReference('A/a.md', false);
+  expect(await repo.list('A')).toEqual([]);
+  const restored = demoRepository();
+  expect(await restored.list('A')).toEqual([]);
+  expect((await restored.read('A/a.md')).text).toBe('原件');
+  await restored.setNoteReference('A/a.md', true, 'B');
+  const again = demoRepository();
+  expect(paths(await again.list('B'))).toEqual(['A/a.md']);
+  expect(await again.list('A')).toEqual([]);
+  expect((await again.read('A/a.md')).text).toBe('原件');
+ });
+ it('分组改名保留原始目录、子项和顺序', async () => {
+  const repo = seed(['A', 'A/one', 'A/two', 'B', 'C']);
+  await reorder(repo, 'A/two', 'A/one');
+  await repo.rename('A', 'Z');
+  expect(names(await repo.list(''))).toEqual(['B', 'C', 'Z']);
+  expect((await demoRepository().folderOrder()).parents.A).toEqual(['A/two', 'A/one']);
+  await reorder(repo, 'A', 'B');
+  await repo.rename('A', 'Y');
+  expect(names(await repo.list(''))).toEqual(['Y', 'B', 'C']);
  });
  it('resets only the selected sibling order and cleans recycled folder records',async()=>{
   const repo=seed(['A','A/one','A/two','B','C']);await reorder(repo,'A/two','A/one');await reorder(repo,'C','A');
   await action(repo,{source:'',parent:'',placement:'reset'});expect(paths(await repo.list(''))).toEqual(['A','B','C']);
   expect((await repo.folderOrder()).parents.A).toEqual(['A/two','A/one']);
-  await repo.recycle('A');expect((await repo.folderOrder()).parents.A).toBeUndefined();expect(paths(await demoRepository().list(''))).toEqual(['B','C']);
+  await repo.recycle('A');expect((await repo.folderOrder()).parents.A).toBeUndefined();expect(paths(await demoRepository().list(''))).toEqual(['A/two','A/one','B','C']);
  });
- it('moves all contents, appends at destination and maps nested order',async()=>{
-  const repo=seed(['A','A/资料','A/资料/one','A/资料/two','B','B/older'],{'A/资料/note.md':'中文\r\n正文','A/资料/image.bin':'\u0000\u00ff','B/stay.md':'stay'});
-  await reorder(repo,'A/资料/two','A/资料/one');const result=await move(repo,'A/资料','B');
-  expect(result).toMatchObject({path:'B/资料',moved:true});expect(paths(await repo.list('B'))).toEqual(['B/older','B/资料','B/stay.md']);
-  expect((await repo.read('B/资料/note.md')).text).toBe('中文\r\n正文');await expect(repo.read('A/资料/note.md')).rejects.toMatchObject({code:'missing'});
-  expect(JSON.parse(storage.values.get('shiye-demo-files')!)['B/资料/image.bin']).toBe('\u0000\u00ff');
-  expect(result.order.parents['B/资料']).toEqual(['B/资料/two','B/资料/one','B/资料/note.md']);
-  expect((await move(repo,'B/资料','')).path).toBe('资料');expect(paths(await repo.list(''))).toEqual(['A','B','资料']);
+ it('跨分组整理保留全部原件，移除后直属子项上移且刷新不复活', async () => {
+  const repo = seed(['A', 'A/资料', 'A/资料/one', 'A/资料/two', 'B', 'B/older'], {
+    'A/资料/note.md': '中文\r\n正文',
+    'A/资料/image.bin': '\u0000\u00ff',
+    'B/stay.md': 'stay'
+  });
+  const original = storage.values.get('shiye-demo-files');
+  await reorder(repo, 'A/资料/two', 'A/资料/one');
+  const result = await move(repo, 'A/资料', 'B');
+  expect(result).toMatchObject({path: 'A/资料', moved: true});
+  expect(paths(await repo.list('B'))).toEqual(['B/older', 'A/资料', 'B/stay.md']);
+  await repo.recycle('A/资料');
+  expect(paths(await demoRepository().list('B'))).toEqual(['B/older', 'A/资料/two', 'A/资料/one', 'A/资料/note.md', 'B/stay.md']);
+  expect(await repo.list('A')).toEqual([]);
+  expect(storage.values.get('shiye-demo-files')).toBe(original);
+  storage.values.set('shiye-demo-files', JSON.stringify({...JSON.parse(original!), 'A/资料/新.md': '新'}));
+  expect(paths(await repo.list('B'))).toContain('A/资料/新.md');
  });
  it('inserts across parents at an anchor and removes the old parent sequence entry',async()=>{
   const repo=seed(['A','A/x','A/y','B','B/one','B/two']);await reorder(repo,'A/y','A/x');
-  await reorder(repo,'A/y','B/two');expect(paths(await repo.list('B'))).toEqual(['B/one','B/y','B/two']);
+  await reorder(repo,'A/y','B/two');expect(paths(await repo.list('B'))).toEqual(['B/one','A/y','B/two']);
   expect((await repo.folderOrder()).parents.A).toEqual(['A/x']);
  });
  it.each([
@@ -150,10 +230,11 @@ describe('demo folder repository',()=>{
   const repo=seed(['A','A/sub','B']);const before=new Map(storage.values);
   await expect(action(repo,fields)).rejects.toMatchObject({code:'boundary'});expect(storage.values).toEqual(before);
  });
- it('matches source and target paths case-insensitively and rejects a conflicting file',async()=>{
-  const repo=seed(['A','A/Item','B'],{'B/item':'binary'});
-  await expect(move(repo,'a/item','b')).rejects.toMatchObject({code:'exists'});
-  storage.values.set('shiye-demo-files','{}');expect((await move(repo,'a/item','b')).path).toBe('B/Item');
+ it('不同目录同名节点共存，目标磁盘目录内同名文件不受影响', async () => {
+  const repo = seed(['A', 'A/Item', 'B'], {'B/item': 'binary'});
+  expect((await move(repo, 'a/item', 'b')).path).toBe('A/Item');
+  expect(paths(await repo.list('B'))).toEqual(['A/Item']);
+  expect(JSON.parse(storage.values.get('shiye-demo-files')!)).toEqual({'B/item': 'binary'});
  });
  it('rejects an anchor that disappeared, moved or became a note before commit',async()=>{
   const repo=seed(['A','A/x','B','B/anchor']),order=await repo.folderOrder();
@@ -170,19 +251,28 @@ describe('demo folder repository',()=>{
   await expect(reorder(repo,'B','C')).rejects.toMatchObject({code:'order'});
   expect(await repo.folderOrder()).toEqual(before);expect(storage.values.get(orderStorageKey)).toBe(saved);expect(paths(await repo.list(''))).toEqual(['C','A','B']);
  });
- it('preserves moved paths on metadata failure and retries the in-memory order',async()=>{
-  const repo=seed(['A','A/sub','B'],{'A/sub/note.md':'keep'});
-  storage.setItem.mockImplementation((name,value)=>{if(name===orderStorageKey)throw new Error('quota');storage.values.set(name,value);});
-  const result=await move(repo,'A/sub','B');expect(result).toMatchObject({path:'B/sub',moved:true,warning:expect.stringContaining('顺序未保存')});
-  expect((await repo.read('B/sub/note.md')).text).toBe('keep');expect((await repo.folderOrder()).warning).toBeDefined();
-  storage.setItem.mockImplementation((name,value)=>{storage.values.set(name,value);});
-  expect((await repo.retryFolderOrder(result.order.root)).warning).toBeUndefined();
-  expect((await demoRepository().folderOrder()).parents.B).toEqual(['B/sub']);
+ it('分组偏好写入失败时不改变树和原件', async () => {
+  const repo = seed(['A', 'A/sub', 'B'], {'A/sub/note.md': 'keep'});
+  storage.setItem.mockImplementation(() => { throw new Error('quota'); });
+  await expect(move(repo, 'A/sub', 'B')).rejects.toMatchObject({code: 'order'});
+  expect((await repo.read('A/sub/note.md')).text).toBe('keep');
+  expect(await repo.list('B')).toEqual([]);
  });
- it('keeps actual rename and recycle results when their metadata cannot be saved',async()=>{
-  const repo=seed();await reorder(repo,'C','A');storage.setItem.mockImplementation((name,value)=>{if(name===orderStorageKey)throw new Error('quota');storage.values.set(name,value);});
-  expect(await repo.rename('C','Z')).toBe('Z');expect((await repo.folderOrder()).warning).toBeDefined();
-  await repo.recycle('Z');expect(paths(await repo.list(''))).toEqual(['A','B']);expect((await repo.folderOrder()).parents['']).toEqual(['A','B']);
+ it('原件改名成功后布局写入失败可重试，不回退原路径', async () => {
+  const repo = seed(['A'], {'a.md': 'test'});
+  await move(repo, 'a.md', 'A');
+  storage.setItem.mockImplementation((name, value) => {
+    if (name === orderStorageKey) {
+      throw new Error('quota');
+    }
+    storage.values.set(name, value);
+  });
+  expect(await repo.rename('a.md', 'z')).toBe('z.md');
+  expect((await repo.folderOrder()).warning).toBeDefined();
+  expect(paths(await repo.list('A'))).toEqual(['z.md']);
+  storage.setItem.mockImplementation((name, value) => { storage.values.set(name, value); });
+  await repo.retryFolderOrder('演示笔记');
+  expect(paths(await demoRepository().list('A'))).toEqual(['z.md']);
  });
  it.each(['{broken',' '.repeat(1024*1024+1),JSON.stringify({version:1,root:'演示笔记',revision:'0',parents:{A:['B']}})])('preserves corrupt or oversized stored order instead of overwriting it',async raw=>{
   const repo=seed();storage.values.set(orderStorageKey,raw);expect((await repo.folderOrder()).warning).toBeDefined();
@@ -200,12 +290,15 @@ describe('demo folder repository',()=>{
   const repo=seed(names),before=await repo.folderOrder();await expect(reorder(repo,names.at(-1)!,names[0])).rejects.toMatchObject({code:'order'});
   expect(await repo.folderOrder()).toEqual(before);expect(storage.values.has(orderStorageKey)).toBe(false);
  });
- it('can retry pending moved paths after a damaged preference record is repaired',async()=>{
-  const repo=seed(['A','A/sub','B']);storage.values.set(orderStorageKey,'{broken');
-  const result=await move(repo,'A/sub','B');expect(result.moved).toBe(true);expect(result.warning).toBeDefined();
-  await expect(repo.retryFolderOrder(result.order.root)).rejects.toMatchObject({code:'order'});expect(storage.values.get(orderStorageKey)).toBe('{broken');
-  storage.values.delete(orderStorageKey);expect((await repo.retryFolderOrder(result.order.root)).parents.B).toEqual(['B/sub']);
-  expect((await demoRepository().folderOrder()).parents.B).toEqual(['B/sub']);
+ it('配置损坏后保留旧记录，修复后再允许移动', async () => {
+  const repo = seed(['A', 'A/sub', 'B']);
+  storage.values.set(orderStorageKey, '{broken');
+  await expect(move(repo, 'A/sub', 'B')).rejects.toMatchObject({code: 'order'});
+  await expect(repo.retryFolderOrder('演示笔记')).rejects.toMatchObject({code: 'order'});
+  storage.values.delete(orderStorageKey);
+  await repo.retryFolderOrder('演示笔记');
+  await move(repo, 'A/sub', 'B');
+  expect((await demoRepository().folderOrder()).parents.B).toEqual(['A/sub']);
  });
  it('does not overwrite preference bytes changed externally after loading',async()=>{
   const repo=seed();await reorder(repo,'C','A');const before=await repo.folderOrder();storage.values.set(orderStorageKey,'external change');
@@ -224,9 +317,9 @@ describe('demo Markdown-note arrangement',()=>{
  it('appends each new item within its own group and keeps earlier additions stable',async()=>{
   const repo=seed(['A'],{'a.md':'a','c.md':'c'});await reorder(repo,'c.md','a.md');
   await repo.create('','D',true);await repo.create('','z',false);
-  expect(paths(await repo.list(''))).toEqual(['A','D','c.md','a.md','z.md']);
+  expect(names(await repo.list(''))).toEqual(['A','D','c.md','a.md','z.md']);
   await repo.create('','B',true);await repo.create('','b',false);
-  expect(paths(await repo.list(''))).toEqual(['A','D','B','c.md','a.md','z.md','b.md']);
+  expect(names(await repo.list(''))).toEqual(['A','D','B','c.md','a.md','z.md','b.md']);
  });
  it('rejects anchors from another kind instead of crossing the folder/note group boundary',async()=>{
   const repo=seed(['A','B'],{'a.md':'a','b.md':'b'}),before=new Map(storage.values);
@@ -237,20 +330,20 @@ describe('demo Markdown-note arrangement',()=>{
  it('moves a note inside a directory and back to root without touching siblings or its text',async()=>{
   const text='\uFEFF中文\r\n\r\n[链接](next.md)\r\n',repo=seed(['A','B','B/folder'],{'A/doc.MD':text,'A/stay.md':'source sibling','B/z.md':'destination sibling','root.md':'root'});
   const noteBefore=await repo.read('A/doc.MD');const result=await move(repo,'a/DOC.md','b');
-  expect(result).toMatchObject({path:'B/doc.MD',moved:true});expect(paths(await repo.list('B'))).toEqual(['B/folder','B/z.md','B/doc.MD']);
-  expect((await repo.read('B/doc.MD')).text).toBe(text);expect((await repo.read('A/stay.md')).text).toBe('source sibling');
-  await expect(repo.save('A/doc.MD','should not recreate',noteBefore.version)).rejects.toMatchObject({code:'missing'});
-  await repo.save('B/doc.MD',text+'saved',noteBefore.version);expect((await demoRepository().read('B/doc.MD')).text).toBe(text+'saved');
-  expect((await move(repo,'B/doc.MD','')).path).toBe('doc.MD');expect(paths(await repo.list(''))).toEqual(['A','B','root.md','doc.MD']);
+  expect(result).toMatchObject({path:'A/doc.MD',moved:true});expect(paths(await repo.list('B'))).toEqual(['B/folder','B/z.md','A/doc.MD']);
+  expect((await repo.read('A/doc.MD')).text).toBe(text);expect((await repo.read('A/stay.md')).text).toBe('source sibling');
+  await expect(repo.save('B/doc.MD','should not recreate',noteBefore.version)).rejects.toMatchObject({code:'missing'});
+  await repo.save('A/doc.MD',text+'saved',noteBefore.version);expect((await demoRepository().read('A/doc.MD')).text).toBe(text+'saved');
+  expect((await move(repo,'A/doc.MD','')).path).toBe('A/doc.MD');expect(paths(await repo.list(''))).toEqual(['A','B','root.md','A/doc.MD']);
  });
  it('inserts a note in another directory at a same-kind anchor and cleans its former sequence',async()=>{
   const repo=seed(['A','B','B/folder'],{'A/a.md':'a','A/c.md':'c','B/one.md':'one','B/two.md':'two'});await reorder(repo,'A/c.md','A/a.md');
-  await reorder(repo,'A/c.md','B/two.md');expect(paths(await repo.list('B'))).toEqual(['B/folder','B/one.md','B/c.md','B/two.md']);
-  expect((await repo.folderOrder()).parents.A).toEqual(['A/a.md']);expect((await repo.read('B/c.md')).text).toBe('c');
+  await reorder(repo,'A/c.md','B/two.md');expect(paths(await repo.list('B'))).toEqual(['B/folder','B/one.md','A/c.md','B/two.md']);
+  expect((await repo.folderOrder()).parents.A).toEqual(['A/a.md']);expect((await repo.read('A/c.md')).text).toBe('c');
  });
  it('preserves folder placement when moving a folder into a directory that already has ordered notes',async()=>{
   const repo=seed(['A','B','B/one'],{'B/a.md':'a','B/z.md':'z'});await reorder(repo,'B/z.md','B/a.md');
-  await move(repo,'A','B');expect(paths(await repo.list('B'))).toEqual(['B/one','B/A','B/z.md','B/a.md']);
+  await move(repo,'A','B');expect(paths(await repo.list('B'))).toEqual(['B/one','A','B/z.md','B/a.md']);
  });
  it('keeps a renamed note in its custom rank, follows default naming without preferences, and cleans recycle',async()=>{
   const repo=seed(['Folder'],{'a.md':'a','b.md':'b','c.md':'c'});await repo.rename('a.md','z');
@@ -260,9 +353,9 @@ describe('demo Markdown-note arrangement',()=>{
  });
  it('migrates saved descendant note ordering together with a renamed and moved parent folder',async()=>{
   const repo=seed(['A','A/Sub','B'],{'A/Sub/a.md':'a','A/Sub/z.md':'z'});await reorder(repo,'A/Sub/z.md','A/Sub/a.md');
-  await repo.rename('A','Renamed');await move(repo,'Renamed','B');
-  expect(paths(await demoRepository().list('B/Renamed/Sub'))).toEqual(['B/Renamed/Sub/z.md','B/Renamed/Sub/a.md']);
-  expect((await repo.folderOrder()).parents['B/Renamed/Sub']).toEqual(['B/Renamed/Sub/z.md','B/Renamed/Sub/a.md']);
+  await repo.rename('A','Renamed');await move(repo,'A','B');
+  expect(paths(await demoRepository().list('A/Sub'))).toEqual(['A/Sub/z.md','A/Sub/a.md']);
+  expect((await repo.folderOrder()).parents['A/Sub']).toEqual(['A/Sub/z.md','A/Sub/a.md']);
  });
  it('treats externally renamed notes as removal plus new insertion and ignores non-Markdown files',async()=>{
   const repo=seed(['A'],{'a.md':'a','b.md':'b','c.md':'c','hidden.txt':'keep'});await reorder(repo,'c.md','a.md');
@@ -278,9 +371,11 @@ describe('demo Markdown-note arrangement',()=>{
   await action(repo,{source:'',parent:'',placement:'reset'});expect(paths(await repo.list(''))).toEqual(['A','B','a.md','z.md']);
   expect((await repo.folderOrder()).parents['']).toBeUndefined();expect((await repo.folderOrder()).parents.A).toEqual(['A/z.md','A/a.md']);
  });
- it('rejects no-longer-valid note anchors and same-name file or folder destinations',async()=>{
+ it('允许跨目录同名，仍拒绝失效锚点',async()=>{
   const repo=seed(['A','B','B/folder.md'],{'A/a.md':'a','A/folder.md':'f','B/a.md':'protected','B/anchor.md':'anchor'});
-  await expect(move(repo,'A/a.md','B')).rejects.toMatchObject({code:'exists'});await expect(move(repo,'A/folder.md','B')).rejects.toMatchObject({code:'exists'});
+  await move(repo, 'A/a.md', 'B');
+  await move(repo, 'A/folder.md', 'B');
+  expect((await repo.list('B')).filter(entry => entry.name === 'a.md').every(entry => entry.detail)).toBe(true);
   const current=JSON.parse(storage.values.get('shiye-demo-files')!);delete current['B/anchor.md'];storage.values.set('shiye-demo-files',JSON.stringify(current));
   await expect(reorder(repo,'A/a.md','B/anchor.md')).rejects.toMatchObject({code:'missing'});
   storage.values.set('shiye-demo-folders',JSON.stringify(['A','B','B/folder.md','B/anchor.md']));await expect(reorder(repo,'A/a.md','B/anchor.md')).rejects.toMatchObject({code:'order'});
@@ -290,18 +385,17 @@ describe('demo Markdown-note arrangement',()=>{
   const repo=seed(['A'],{'A/a.md':'a','A/b.md':'b'}),before=await repo.folderOrder();storage.setItem.mockClear();
   expect((await reorder(repo,'A/a.md','A/b.md')).order.revision).toBe(before.revision);expect((await move(repo,'A/a.md','A')).moved).toBe(false);expect(storage.setItem).not.toHaveBeenCalled();
  });
- it('rolls back failed note sorting but preserves a note move and retries failed metadata',async()=>{
-  const repo=seed(['A','B'],{'A/a.md':'a','A/z.md':'z'});await reorder(repo,'A/z.md','A/a.md');const before=await repo.folderOrder();
-  storage.setItem.mockImplementation((name,value)=>{if(name===orderStorageKey)throw new Error('quota');storage.values.set(name,value);});
-  await expect(reorder(repo,'A/a.md','A/z.md')).rejects.toMatchObject({code:'order'});expect(await repo.folderOrder()).toEqual(before);
-  const moved=await move(repo,'A/z.md','B');expect(moved).toMatchObject({path:'B/z.md',moved:true,warning:expect.any(String)});expect((await repo.read('B/z.md')).text).toBe('z');await expect(repo.read('A/z.md')).rejects.toMatchObject({code:'missing'});
-  storage.setItem.mockImplementation((name,value)=>{storage.values.set(name,value);});await repo.retryFolderOrder(moved.order.root);
-  expect((await demoRepository().folderOrder()).parents.B).toEqual(['B/z.md']);
+ it('移动笔记写入失败保留原排序和位置', async () => {
+  const repo = seed(['A', 'B'], {'A/a.md': '内容'});
+  storage.setItem.mockImplementation(() => { throw new Error('quota'); });
+  await expect(move(repo, 'A/a.md', 'B')).rejects.toMatchObject({code: 'order'});
+  expect(paths(await repo.list('A'))).toEqual(['A/a.md']);
+  expect((await repo.read('A/a.md')).text).toBe('内容');
  });
  it('keeps external note edits intact through movement and rejects an outdated save version at the new path',async()=>{
   const repo=seed(['A','B'],{'A/doc.md':'original'}),original=await repo.read('A/doc.md');
   storage.values.set('shiye-demo-files',JSON.stringify({'A/doc.md':'external'}));await move(repo,'A/doc.md','B');
-  await expect(repo.save('B/doc.md','stale local edit',original.version)).rejects.toMatchObject({code:'conflict'});expect((await repo.read('B/doc.md')).text).toBe('external');
+  await expect(repo.save('A/doc.md','stale local edit',original.version)).rejects.toMatchObject({code:'conflict'});expect((await repo.read('A/doc.md')).text).toBe('external');
  });
  it('isolates note sorting by workspace and rejects stale note actions',async()=>{
   const repo=seed([] ,{'a.md':'a','b.md':'b','c.md':'c'}),old=await repo.folderOrder();await reorder(repo,'c.md','a.md');
@@ -321,8 +415,8 @@ describe('demo Markdown-note arrangement',()=>{
  });
  it('keeps folders ending in .md in the folder group through moves and case-only renames',async()=>{
   const repo=seed(['A','B','folder.md','folder.md/child'],{'folder.md/doc.md':'inside folder','note.md':'a note'});await reorder(repo,'folder.md','A');
-  await repo.rename('folder.md','Folder.MD');expect((await repo.list(''))[0]).toMatchObject({path:'Folder.MD',kind:'folder'});
-  await move(repo,'Folder.MD','B');expect((await repo.list('B'))[0]).toMatchObject({path:'B/Folder.MD',kind:'folder'});expect((await repo.read('B/Folder.MD/doc.md')).text).toBe('inside folder');
-  await expect(reorder(repo,'note.md','B/Folder.MD')).rejects.toMatchObject({code:'order'});
+  await repo.rename('folder.md','Folder.MD');expect((await repo.list(''))[0]).toMatchObject({path:'folder.md',name:'Folder.MD',kind:'folder'});
+  await move(repo,'Folder.MD','B');expect((await repo.list('B'))[0]).toMatchObject({path:'folder.md',kind:'folder'});expect((await repo.read('folder.md/doc.md')).text).toBe('inside folder');
+  await expect(reorder(repo,'note.md','folder.md')).rejects.toMatchObject({code:'order'});
  });
 });

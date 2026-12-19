@@ -82,42 +82,24 @@
 .cm-content .tok-link,.cm-content .tok-url{color:#447930;text-decoration:underline}
 .cm-content .tok-strikethrough{text-decoration:line-through}
 
-#external-notes {
-  border-top: 1px solid var(--line);
-  padding-top: 12px;
-  margin-top: 8px;
-  min-height: 0;
-}
-.reference-list {
-  overflow: auto;
-  max-height: min(28vh, 235px);
-  scrollbar-width: thin;
-}
-.reference-row {
-  display: flex;
-  align-items: center;
-  border-radius: 5px;
-  color: #516448;
-}
-.reference-row.active { background: #e0e9d7; }
-.reference-row:hover { background: #e9eee2; }
-.reference-row button:first-child {
+.tree-label .note-location {
   display: block;
-  min-width: 0;
-  flex: 1;
-  padding: 6px 9px;
-  text-align: left;
-  font-size: 12px;
-}
-.reference-row span, .reference-row small {
-  display: block;
-  overflow: hidden;
+  font-size: 10px;
+  font-weight: 400;
+  color: #607059;
+  line-height: 12px;
   text-overflow: ellipsis;
+  overflow: hidden;
   white-space: nowrap;
 }
-.reference-row small { color: #687961; font-size: 10px; margin-top: 2px; }
-.reference-row button:last-child { height: 30px; width: 28px; color: #77896e; font-size: 17px; }
-.reference-row button:last-child:hover { color: #994f39; }
+.tree-row.has-location .tree-label {
+  line-height: 16px;
+}
+.modal .file-path {
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  user-select: text;
+}
 .missing-note p { overflow-wrap: anywhere; user-select: text; }
 .pin-note {
   margin-right: 5px;

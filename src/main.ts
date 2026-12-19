@@ -1,14 +1,15 @@
 import './style.css';
 import {ClipboardPanel} from './clipboard';
-import {missingDialog, renderReferences} from './external-notes';
-import {externalNote} from './paths';
+import {missingDialog} from './external-notes';
+import {externalNote, fileLink} from './paths';
+import {diskLocation} from './note-tree';
 import type {Note, NoteReference, Fault} from './types';
 import {repository,pickDirectory,subscribe,desktop} from './bridge';
 import {Workbench,Document} from './model';
 import {asFault,type Settings,type Entry,type FolderOrder} from './types';
-import {applyFolderOrder} from './folder-tree';
+import {ancestors, applyFolderOrder, groupLabel, itemOf, treeParent, virtual} from './folder-tree';
 import {treeDrag,chooseFolderDestination,type FolderIntent} from './folder-interactions';
-import {basename,parent,key,belongs,resolveLink,slug} from './paths';
+import {basename,parent,key,resolveLink,slug} from './paths';
 import {preview,escape} from './markdown';
 import {openSettings} from './autostart-settings';
 import {TextWorkbench} from './text-model';
@@ -32,10 +33,21 @@ const root=document.querySelector<HTMLElement>('#app')!;
 root.inert=true;
 let toastTimer:ReturnType<typeof setTimeout>|undefined;
 function notify(message:string){let host=document.getElementById('toast');if(!host){host=document.createElement('div');host.id='toast';host.setAttribute('role','status');document.body.append(host);}host.textContent=message;host.classList.add('visible');clearTimeout(toastTimer);toastTimer=setTimeout(()=>host!.classList.remove('visible'),5500);}
-async function ask(title:string,message:string,value?:string,label='确定'):Promise<string|null>{
+async function ask(title:string,message:string,value?:string,label='确定',original?:string):Promise<string|null>{
  const dialog=document.createElement('dialog');dialog.className='modal';
  dialog.innerHTML='<form method="dialog"><div class="modal-kicker">拾页 · 本地工作台</div><h2>'+escape(title)+'</h2><p>'+escape(message)+'</p>'+(value!==undefined?'<label class="field-label">名称<input name="value" autocomplete="off" value="'+escape(value)+'" required maxlength="240"></label>':'')+'<div class="modal-actions"><button value="cancel" formnovalidate class="secondary">取消</button><button value="confirm" class="primary">'+escape(label)+'</button></div></form>';
  document.body.append(dialog);dialog.showModal();const input=dialog.querySelector<HTMLInputElement>('input');input?.focus();input?.select();
+ const description = dialog.querySelector('p')!;
+ description.className = 'file-path';
+ if (input && original) {
+  const preview = () => {
+   const value = input.value.trim();
+   const next = original.replace(/[^\\/]+$/, () => /\.md$/i.test(value) ? value : value + '.md');
+   description.textContent = message + '\n新路径：' + next;
+  };
+  input.addEventListener('input', preview);
+  preview();
+ }
  return new Promise(resolve=>dialog.addEventListener('close',()=>{const result=dialog.returnValue==='confirm'?(input?.value.trim()??'ok'):null;dialog.remove();resolve(result);},{once:true}));
 }
 
@@ -70,7 +82,7 @@ async function main(){
  let missingTail = Promise.resolve();
 
  function reportMissing(path: string) {
-  const location = locations.get(path) ?? (externalNote(path) ? basename(path) : [settings.root, path].filter(Boolean).join('/'));
+  const location = locations.get(path) ?? (externalNote(path) ? basename(path) : diskLocation(settings.root, path));
   if (reporting.has(location)) {
    return;
   }
@@ -130,16 +142,25 @@ async function main(){
  textModel.onNote=path=>task(()=>selectNote(path));
  async function saveSession(){const value={module,panes:model.records(),expanded:[...expanded].slice(0,300)};const write=snapshotTail.catch(()=>{}).then(()=>repo.snapshot(value));snapshotTail=write;await write;}
  function disposePanes(){renderEpoch++;paneDisposers.forEach(dispose=>dispose());paneDisposers=[];editors.clear();}
- root.innerHTML='<header class="app-header"><div class="brand"><span class="brand-symbol">'+icon('note')+'</span><strong>拾页</strong><span class="brand-caption">个人工作台</span></div><nav class="navigation" aria-label="工作台模块"><button id="nav-notes">'+icon('note')+'笔记管理</button><button id="nav-text">'+icon('edit')+'文本编辑</button><button id="nav-clipboard">'+icon('clip')+'剪贴板</button></nav><div class="header-tools"><span class="local-badge"><i></i>'+(desktop?'只在本地':'浏览器预览 · 示例数据')+'</span>'+button('settings','设置','settings')+button('hide','隐藏工作台','hide')+'</div></header><div class="app-body"><aside class="sidebar"><div class="workspace-heading"><span class="eyebrow">我的空间</span>'+button('choose-root','选择笔记文件夹','folder')+'</div><button id="workspace-name" class="workspace-name"></button><div class="tree-toolbar">'+button('new-note','新建笔记','plus','primary text-button')+button('new-folder','新建文件夹','folder')+button('refresh','刷新文件列表','refresh')+button('more','更多文件操作','more')+'</div>'+button('import-markdown','添加笔记','import','secondary text-button import-markdown')+'<div class="section-label"><span>文件夹与笔记</span><span id="entry-count"></span></div><div id="tree" role="tree" aria-label="笔记文件树" tabindex="0"><div id="tree-space"></div></div><section id="external-notes" aria-label="外部笔记" hidden></section><footer class="sidebar-footer"><span class="status-dot"></span><span id="root-status">选择本地文件夹</span></footer></aside><main class="main-area"><div id="workspace-bar"><span>'+icon('folder')+'<span id="breadcrumb">我的笔记</span></span><span class="reading-hint">'+icon('split')+'最多双分屏</span></div><div id="panes"></div><section id="clipboard" hidden></section><section id="text-workspace" hidden></section></main></div><footer class="app-footer"><span id="footer-message">把值得留下的事情，写在这里。</span><span><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> <span class="muted">随时调出</span></span></footer>';
+ root.innerHTML='<header class="app-header"><div class="brand"><span class="brand-symbol">'+icon('note')+'</span><strong>拾页</strong><span class="brand-caption">个人工作台</span></div><nav class="navigation" aria-label="工作台模块"><button id="nav-notes">'+icon('note')+'笔记管理</button><button id="nav-text">'+icon('edit')+'文本编辑</button><button id="nav-clipboard">'+icon('clip')+'剪贴板</button></nav><div class="header-tools"><span class="local-badge"><i></i>'+(desktop?'只在本地':'浏览器预览 · 示例数据')+'</span>'+button('settings','设置','settings')+button('hide','隐藏工作台','hide')+'</div></header><div class="app-body"><aside class="sidebar"><div class="workspace-heading"><span class="eyebrow">我的空间</span>'+button('choose-root','选择笔记文件夹','folder')+'</div><button id="workspace-name" class="workspace-name"></button><div class="tree-toolbar">'+button('new-note','新建笔记','plus','primary text-button')+button('new-folder','新建文件夹','folder')+button('refresh','刷新文件列表','refresh')+button('more','更多文件操作','more')+'</div>'+button('import-markdown','添加笔记','import','secondary text-button import-markdown')+'<div class="section-label"><span>文件夹与笔记</span><span id="entry-count"></span></div><div id="tree" role="tree" aria-label="笔记文件树" tabindex="0"><div id="tree-space"></div></div><footer class="sidebar-footer"><span class="status-dot"></span><span id="root-status">选择本地文件夹</span></footer></aside><main class="main-area"><div id="workspace-bar"><span>'+icon('folder')+'<span id="breadcrumb">我的笔记</span></span><span class="reading-hint">'+icon('split')+'最多双分屏</span></div><div id="panes"></div><section id="clipboard" hidden></section><section id="text-workspace" hidden></section></main></div><footer class="app-footer"><span id="footer-message">把值得留下的事情，写在这里。</span><span><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> <span class="muted">随时调出</span></span></footer>';
  const tree=document.getElementById('tree')!;
  const folderStatus=document.createElement('div');folderStatus.className='folder-status';folderStatus.hidden=true;folderStatus.setAttribute('role','status');
  folderStatus.innerHTML='<span></span><button type="button">重试保存</button>';tree.after(folderStatus);
  folderStatus.querySelector('button')!.onclick=()=>task(()=>freeze(async()=>{
-  folderOrder=await repo.retryFolderOrder(settings.root!);snapshotWarning='';
+  folderOrder=await repo.retryFolderOrder(settings.root ?? '');snapshotWarning='';
   try{await saveSession();}catch(e){snapshotWarning='恢复记录未保存：'+asFault(e).message;}
-  showFolderWarning();flatten();
+  await refreshTree();
  }));
  function showFolderWarning(){const message=[folderOrder.warning,snapshotWarning].filter(Boolean).join(' ');folderStatus.hidden=!message;folderStatus.querySelector('span')!.textContent=message;}
+ function showRootStatus() {
+  const status = document.getElementById('root-status')!;
+  if (folderOrder.unavailable) {
+   status.textContent = '部分目录不可访问';
+   return;
+  }
+  status.textContent = settings.root ? '本地文件夹 · 已连接' : '尚未选择笔记文件夹';
+ }
+
  function updateShell(){
   refreshReferences();
   document.getElementById('nav-notes')!.classList.toggle('selected',module==='notes');
@@ -147,8 +168,8 @@ async function main(){
   document.getElementById('nav-clipboard')!.classList.toggle('selected',module==='clipboard');
   document.querySelector('.sidebar')!.classList.toggle('muted-sidebar',module==='clipboard');
   (document.querySelector('.sidebar') as HTMLElement).hidden=module==='text';
-  const name=document.getElementById('workspace-name')!;name.textContent=settings.root?basename(settings.root.replaceAll('\\','/')):'选择笔记文件夹';name.title=settings.root?settings.root+'\n点击返回笔记根目录':'选择一个文件夹，开始记录';name.setAttribute('aria-label',settings.root?'返回笔记根目录':'选择笔记文件夹');
-  document.getElementById('root-status')!.textContent=settings.root?'本地文件夹 · 已连接':'尚未选择笔记文件夹';
+  const name=document.getElementById('workspace-name')!;name.textContent=settings.root?basename(settings.root.replaceAll('\\','/')):'我的笔记';name.title=settings.root?settings.root+'\n点击返回笔记根目录':'返回笔记根目录';name.setAttribute('aria-label','返回笔记根目录');
+  showRootStatus();
   document.getElementById('breadcrumb')!.textContent=module==='notes'?'我的笔记':module==='text'?'文本编辑':'剪贴板';
   document.getElementById('workspace-bar')!.hidden=module==='text';
   document.querySelector('.reading-hint')!.classList.toggle('invisible',module!=='notes');
@@ -158,31 +179,64 @@ async function main(){
   document.querySelector('.app-footer>span:last-child')!.innerHTML=settings.shortcut.split('+').map(part=>'<kbd>'+escape(part.replace('Control','Ctrl'))+'</kbd>').join(' + ')+' <span class="muted">随时调出</span>';
  }
  function flatten(){
-  rows=[];const visit=(path:string,depth:number)=>{for(const entry of applyFolderOrder(directories.get(path)||[],orderFor(path))){rows.push({...entry,depth});if(entry.kind==='folder'&&expanded.has(entry.path))visit(entry.path,depth+1);}};visit('',0);
+  rows = [];
+  const identities = new Set<string>();
+  function visit(path: string, depth: number) {
+   for (const entry of applyFolderOrder(directories.get(path) ?? [], orderFor(path))) {
+    if (entry.fileKey) {
+     if (identities.has(entry.fileKey)) {
+      continue;
+     }
+     identities.add(entry.fileKey);
+    }
+    rows.push({...entry, depth});
+    if (entry.kind === 'folder' && expanded.has(entry.path)) {
+     visit(entry.path, depth + 1);
+    }
+   }
+  }
+  visit('', 0);
   document.getElementById('entry-count')!.textContent=String(rows.filter(e=>e.kind==='note').length);renderTree();
  }
  function renderTree(){
-  const rootSelected = !!settings.root && !selected && !externalNote(model.current()?.path ?? '');
+  const rootSelected = !selected;
   const workspaceName = document.getElementById('workspace-name')!;
   workspaceName.classList.toggle('active',rootSelected);workspaceName.setAttribute('aria-pressed',String(rootSelected));
   const space=document.getElementById('tree-space')!;space.style.height=Math.max(rows.length*34,64)+'px';
-  if(!settings.root){space.innerHTML='<p class="tree-empty">你的笔记，存放在你选择的文件夹里。</p>';return;}
   if(!rows.length){space.innerHTML='<p class="tree-empty">文件夹还是空的<br>新建一篇笔记，开始记录。</p>';return;}
   const start=Math.max(0,Math.floor(tree.scrollTop/34)-6),end=Math.min(rows.length,start+Math.ceil(tree.clientHeight/34)+14);
-  space.innerHTML=rows.slice(start,end).map((entry,i)=>{
-   const active=selected!==null&&key(selected.path)===key(entry.path);
-   return '<div class="tree-row'+(active?' active':'')+'" role="treeitem" aria-selected="'+active+'"'+(entry.kind==='folder'?' aria-expanded="'+expanded.has(entry.path)+'"':'')+' data-path="'+escape(entry.path)+'" data-row="'+(start+i)+'" tabindex="-1" draggable="false" style="top:'+((start+i)*34)+'px;padding-left:'+(12+entry.depth*16)+'px" title="'+escape(entry.path)+'"><span class="tree-chevron '+(expanded.has(entry.path)?'expanded':'')+'">'+(entry.kind==='folder'?icon('chevron'):'')+'</span><span class="tree-file-icon '+entry.kind+'">'+icon(entry.kind==='folder'?'folder':'note')+'</span><span class="tree-label">'+escape(entry.name.replace(/\.md$/i,''))+'</span>'+(entry.kind==='note'?'<span class="file-extension">md</span>':'')+'</div>';
+  space.innerHTML = rows.slice(start, end).map((entry, i) => {
+   const active = selected !== null && key(selected.path) === key(entry.path);
+   const folder = entry.kind === 'folder';
+   const display = treePath(entry.path);
+   const name = folder ? entry.name : entry.name.replace(/\.md$/i, '');
+   const detail = entry.detail ? '<small class="note-location">' + escape(entry.detail) + '</small>' : '';
+   const classes = 'tree-row' + (active ? ' active' : '') + (detail ? ' has-location' : '');
+   return '<div class="' + classes + '" role="treeitem" aria-selected="' + active + '"' +
+    (folder ? ' aria-expanded="' + expanded.has(entry.path) + '"' : '') +
+    ' aria-level="' + (entry.depth + 1) + '" data-path="' + escape(display) +
+    '" data-node="' + escape(entry.id ?? entry.path) + '" data-row="' + (start + i) +
+    '" tabindex="-1" draggable="false" style="top:' + ((start + i) * 34) +
+    'px;padding-left:' + (12 + entry.depth * 16) + 'px" title="' + escape(entry.location ?? display) +
+    '"><span class="tree-chevron ' + (expanded.has(entry.path) ? 'expanded' : '') + '">' +
+    (folder ? icon('chevron') : '') + '</span><span class="tree-file-icon ' + entry.kind + '">' +
+    icon(folder ? 'folder' : 'note') + '</span><span class="tree-label">' + escape(name) + detail +
+    '</span>' + (folder ? '' : '<span class="file-extension">md</span>') + '</div>';
   }).join('');
   drag?.paint();
  }
  async function refreshTree(){
-  if(!settings.root)return;
   const epoch=++treeEpoch;
   try{
    const top=await repo.list('');if(epoch!==treeEpoch)return;directories.set('',top);
    for(const path of [...expanded]){try{const entries=await repo.list(path);if(epoch!==treeEpoch)return;directories.set(path,entries);}catch(e){if(epoch!==treeEpoch)return;if(asFault(e).code==='missing'){expanded.delete(path);directories.delete(path);}else notify('无法刷新“'+path+'”：'+asFault(e).message);}}
    const order=await repo.folderOrder();if(epoch!==treeEpoch)return;folderOrder=order;showFolderWarning();
-   document.getElementById('root-status')!.textContent='本地文件夹 · 已连接';flatten();
+   showRootStatus();
+   flatten();
+   if (selected) {
+    const path = selected.path;
+    selected = rows.find(entry => entry.path === path) ?? null;
+   }
   }catch(e){if(epoch===treeEpoch){document.getElementById('root-status')!.textContent='文件夹不可访问';notify(asFault(e).message);}}
  }
  tree.addEventListener('scroll',renderTree,{passive:true});
@@ -191,11 +245,11 @@ async function main(){
  function selectRoot(){selected=null;document.querySelector('.context-menu')?.remove();renderTree();}
  tree.addEventListener('click',event=>{const entry=rowAt(event.target);if(!entry){selectRoot();return;}selected=entry;renderTree();task(async()=>{
   if(entry.kind==='folder'){
-   if(expanded.has(entry.path)){expanded.delete(entry.path);for(const p of [...directories.keys()])if(belongs(p,entry.path))directories.delete(p);for(const p of [...expanded])if(belongs(p,entry.path))expanded.delete(p);}
+   if(expanded.has(entry.path)){expanded.delete(entry.path);for(const p of [...directories.keys()])if(p === entry.path || ancestors(folderOrder, p).includes(entry.path))directories.delete(p);for(const p of [...expanded])if(p === entry.path || ancestors(folderOrder, p).includes(entry.path))expanded.delete(p);}
    else{if(expanded.size>=300){notify('已展开较多文件夹，请先折叠部分目录。');return;}const epoch=treeEpoch,entries=await repo.list(entry.path);if(epoch!==treeEpoch||root.inert)return;const order=await repo.folderOrder();if(epoch!==treeEpoch||root.inert)return;folderOrder=order;showFolderWarning();expanded.add(entry.path);directories.set(entry.path,entries);}flatten();checkpoint();
   }else{await selectNote(entry.path);}
  });});
- drag=treeDrag({tree,workspace:document.getElementById('workspace-name')!,entryAt:rowAt,root:()=>settings.root,busy:()=>root.inert||hidden,render:renderTree,expanded:path=>expanded.has(path),
+ drag=treeDrag({tree,layout:()=>folderOrder,workspace:document.getElementById('workspace-name')!,entryAt:rowAt,root:()=>settings.root,busy:()=>root.inert||hidden,render:renderTree,expanded:path=>expanded.has(path),
   expand:async(path,valid)=>{if(expanded.size>=300)return;const epoch=treeEpoch,entries=await repo.list(path);if(!valid()||epoch!==treeEpoch)return;const order=await repo.folderOrder();if(!valid()||epoch!==treeEpoch)return;folderOrder=order;showFolderWarning();expanded.add(path);directories.set(path,entries);flatten();checkpoint();},
   drop:intent=>task(()=>arrangeFolder(intent)),notify,
   note: (path, x, y) => {
@@ -203,10 +257,15 @@ async function main(){
    const match = [...editors].find(([, editor]) => target && editor.view.dom.contains(target));
    if (!match) {
     notify('请将笔记拖入编辑模式中的正文区域。');
-   } else if (externalNote(match[0].path)) {
-    notify('外部笔记不支持插入笔记库相对链接。');
    } else {
-    match[1].insertLink(path, x, y);
+    const [doc, view] = match;
+    const source = doc.path;
+    task(async () => {
+     const [from, to] = await repo.linkPaths(source, path);
+     if (editors.get(doc) === view && doc.path === source) {
+      view.insertLink(fileLink(from, to), x, y);
+     }
+    });
    }
   }
  });
@@ -250,14 +309,12 @@ async function main(){
    pane.innerHTML='<header class="note-header"><div class="note-title">'+icon('note')+'<div><strong>'+escape(basename(doc.path).replace(/\.md$/i,''))+'</strong><small>'+escape(location || parent(doc.path) || '我的笔记')+' <span> / Markdown</span></small></div></div><div class="note-actions"><div class="mode-switch"><button data-mode="preview" title="显示模式" aria-label="显示模式" class="'+(doc.mode==='preview'?'selected':'')+'">'+icon('eye')+'<span>显示</span></button><button data-mode="edit" title="编辑模式" aria-label="编辑模式" class="'+(doc.mode==='edit'?'selected':'')+'">'+icon('edit')+'<span>编辑</span></button></div>'+(index===1?'<button class="icon-button close-pane" aria-label="关闭右窗格" title="关闭右窗格">'+icon('close')+'</button>':'')+'</div></header><div class="note-error" hidden><span></span><button>处理</button></div><div class="note-content '+(doc.mode==='preview'?'article':'editor-host')+'"></div><footer class="note-footer"><button class="save-state"></button><span class="char-count"></span></footer>';
    container.append(pane);pane.addEventListener('pointerdown',()=>active(doc));
    pane.querySelectorAll<HTMLButtonElement>('[data-mode]').forEach(b=>b.onclick=()=>{if(doc.mode!==b.dataset.mode){doc.mode=b.dataset.mode as 'edit'|'preview';active(doc);lastRender=renderPanes();checkpoint();}});
-   if (location) {
-    pane.querySelector<HTMLElement>('.note-title')!.title = location;
-   }
-   if (externalNote(doc.path)) {
+   pane.querySelector<HTMLElement>('.note-title')!.title = location ?? diskLocation(settings.root, doc.path);
+   {
     const pin = document.createElement('button');
     pin.type = 'button';
     pin.className = 'pin-note';
-    pin.title = '将原文件添加到侧栏的外部笔记';
+    pin.title = '将原文件添加到笔记树';
     pin.setAttribute('aria-label', '添加到笔记');
     pin.innerHTML = icon('plus') + '<span>添加到笔记</span>';
     pin.hidden = referenced(doc.path);
@@ -414,50 +471,93 @@ async function main(){
    updateStatus();
   }
  };
- async function arrangeFolder(intent:FolderIntent){
-  const expectedRoot=settings.root;if(!expectedRoot)return;
-  const source=directories.get(parent(intent.source))?.find(entry=>key(entry.path)===key(intent.source));
-  if(intent.placement!=='reset'&&!source)throw new Error('项目已改变，请刷新后重试。');
-  const kind=source?.kind??'folder',label=kind==='note'?'笔记':'文件夹';
-  const moving=intent.placement!=='reset'&&key(parent(intent.source))!==key(intent.parent);
-  const next=(intent.parent?intent.parent+'/':'')+basename(intent.source);
-  if(moving&&!await ask('移动'+label,'从：'+intent.source+'\n到：'+next+'\n\n相对链接及图片引用不会自动改写，可能需要手动修复。',undefined,'移动'+label))return;
-  await freeze(async()=>{
-   if(settings.root!==expectedRoot)throw new Error('笔记库已切换，请重新选择项目。');
-   clearTimeout(snapshotTimer);await snapshotTail.catch(()=>{});
-   const release=await model.beginFileOperation();
-   try{
-    const order=await repo.folderOrder();
-    const result=await repo.arrangeFolder({...intent,root:expectedRoot,revision:order.revision});
-    folderOrder=result.order;let atExpansionLimit=false;
-    if(result.moved){
-     const remap=(path:string)=>belongs(path,intent.source)?result.path+path.slice(intent.source.length):path;
-     expanded=new Set([...expanded].map(remap));
-     selected={path:result.path,name:basename(result.path),kind};
-     model.remap(intent.source,result.path);
-     const chain:string[]=[];for(let path=parent(result.path);path;path=parent(path))chain.unshift(path);
-     for(const path of chain)if(!expanded.has(path)){if(expanded.size>=300){atExpansionLimit=true;break;}expanded.add(path);}
-    }else if(intent.source)selected={path:intent.source,name:basename(intent.source),kind};
-    directories.clear();await refreshTree();
-    if(result.warning&&!folderOrder.warning)folderOrder.warning=result.warning;
-    clearTimeout(snapshotTimer);snapshotWarning='';
-    try{await saveSession();}catch(e){snapshotWarning=(result.moved?label+'已移动，':'')+'恢复记录未保存：'+asFault(e).message;}
-    showFolderWarning();
-    if(atExpansionLimit){selected=null;for(let path=parent(result.path);path;path=parent(path)){const ancestor=rows.find(entry=>key(entry.path)===key(path));if(ancestor){selected=ancestor;break;}}}
-    const index=rows.findIndex(entry=>selected&&key(entry.path)===key(selected.path));if(index>=0)tree.scrollTop=Math.max(0,index*34-tree.clientHeight/2);else if(atExpansionLimit)tree.scrollTop=0;renderTree();
-    notify(result.moved?label+'已移动到“'+result.path+'”。'+(atExpansionLimit?'已定位可见的目标父目录；展开已达 300 个上限，请折叠部分目录后继续查看。':''):intent.placement==='reset'?'已恢复同级默认排序。':label+'顺序已保存。');
-   }finally{release();}
+ function treePath(path: string): string {
+  return [...ancestors(folderOrder, path), path].map(id => groupLabel(folderOrder, id)).join('/');
+ }
+
+ async function arrangeFolder(intent: FolderIntent) {
+  const order = folderOrder;
+  const source = rows.find(entry => entry.path === intent.source);
+  if (intent.placement !== 'reset' && !source) {
+   throw new Error('项目已改变，请刷新后重试。');
+  }
+  const label = source?.kind === 'note' ? '笔记' : '文件夹';
+  const moving = source && treeParent(order, source.path) !== intent.parent;
+  if (moving) {
+   const target = [treePath(intent.parent), source.name].filter(Boolean).join('/');
+   const info = '从：' + treePath(source.path) + '\n到：' + target +
+    '\n\n只调整树中位置。原文件、相对链接和图片均保持不变。';
+   if (!await ask('移动' + label, info, undefined, '移动' + label)) {
+    return;
+   }
+  }
+  await freeze(async () => {
+   const result = await repo.arrangeFolder({...intent, root: order.root, revision: order.revision});
+   folderOrder = result.order;
+   let limited = false;
+   if (source) {
+    selected = source;
+    for (const path of ancestors(folderOrder, source.path)) {
+     if (!expanded.has(path) && expanded.size >= 300) {
+      selected = rows.find(entry => entry.path === path) ?? null;
+      limited = true;
+      break;
+     }
+     expanded.add(path);
+    }
+   }
+   await refreshTree();
+   clearTimeout(snapshotTimer);
+   snapshotWarning = '';
+   try {
+    await saveSession();
+   } catch (error) {
+    snapshotWarning = '恢复记录未保存：' + asFault(error).message;
+   }
+   showFolderWarning();
+   const index = rows.findIndex(entry => entry.path === selected?.path);
+   if (index >= 0) {
+    tree.scrollTop = Math.max(0, index * 34 - tree.clientHeight / 2);
+   }
+   renderTree();
+   if (limited) {
+    notify('已定位可见的目标父目录，展开已达 300 个上限。');
+   } else if (result.moved) {
+    notify('已调整树中位置，原文件路径不变。');
+   } else {
+    notify(intent.placement === 'reset' ? '已恢复同级默认排序。' : label + '顺序已保存。');
+   }
   });
  }
- async function moveFolder(target:Entry){
-  const workspace=settings.root;
-  const destination=await chooseFolderDestination(target.path,async path=>{const epoch=treeEpoch,entries=await repo.list(path),order=await repo.folderOrder();if(epoch!==treeEpoch||settings.root!==workspace)throw new Error('笔记库已改变，请重新选择。');folderOrder=order;showFolderWarning();return applyFolderOrder(entries,orderFor(path));},target.kind);
-  if(destination!==null&&settings.root===workspace)await arrangeFolder({source:target.path,parent:destination,placement:'inside'});
+
+ async function moveFolder(target: Entry) {
+  const workspace = settings.root;
+  const destination = await chooseFolderDestination(folderOrder, target.path, async path => {
+   const entries = await repo.list(path);
+   if (settings.root !== workspace) {
+    throw new Error('笔记库已改变。');
+   }
+   folderOrder = await repo.folderOrder();
+   return entries;
+  }, target.kind);
+  if (destination !== null && settings.root === workspace) {
+   await arrangeFolder({source: target.path, parent: destination, placement: 'inside'});
+  }
  }
- async function stepFolder(target:Entry,step:number){
-  const siblings=applyFolderOrder(directories.get(parent(target.path))||[],orderFor(parent(target.path))).filter(entry=>entry.kind===target.kind);
-  const index=siblings.findIndex(entry=>key(entry.path)===key(target.path)),anchor=siblings[index+step];
-  if(anchor)await arrangeFolder({source:target.path,parent:parent(target.path),placement:step<0?'before':'after',anchor:anchor.path});
+
+ async function stepFolder(target: Entry, step: number) {
+  const group = treeParent(folderOrder, target.path);
+  const siblings = (directories.get(group) ?? []).filter(entry => entry.kind === target.kind);
+  const index = siblings.findIndex(entry => entry.path === target.path);
+  const anchor = siblings[index + step];
+  if (index >= 0 && anchor) {
+   await arrangeFolder({
+    source: target.path,
+    parent: group,
+    placement: step < 0 ? 'before' : 'after',
+    anchor: anchor.path
+   });
+  }
  }
  async function chooseRoot() {
   await freeze(async () => {
@@ -477,6 +577,10 @@ async function main(){
     await clipboard.hide();
    }
    settings = next;
+   locations.clear();
+   for (const item of settings.references ?? []) {
+    locations.set(item.path, item.location);
+   }
    folderOrder = {root: next.root || '', revision: '', parents: {}};
    snapshotWarning = '';
    expanded.clear();
@@ -491,8 +595,17 @@ async function main(){
   });
  }
 
- function selectedParent(){return selected?.kind==='folder'?selected.path:selected?parent(selected.path):'';}
+ function selectedParent() {
+  if (!selected) {
+   return '';
+  }
+  return selected.kind === 'folder' ? selected.path : treeParent(folderOrder, selected.path);
+ }
+
  function referenced(path: string) {
+  if (!externalNote(path)) {
+   return !itemOf(folderOrder, path)?.hidden;
+  }
   return settings.references?.some(item => item.path === path) ?? false;
  }
 
@@ -502,9 +615,10 @@ async function main(){
     if (!model.panes.includes(doc) || referenced(doc.path)) {
      return;
     }
-    settings.references = await repo.setNoteReference(doc.path, true);
+    settings.references = await repo.setNoteReference(doc.path, true, selectedParent());
+    await revealNote(doc.path);
     refreshReferences();
-    notify('已添加到外部笔记，重启后仍可从侧栏打开。');
+    notify('已添加到笔记树，重启后仍可打开。');
    });
   } catch (error) {
    report(error, doc.path);
@@ -518,22 +632,11 @@ async function main(){
     pin.hidden = referenced(doc.path);
    }
   }
-  renderReferences(settings.references ?? [], model.current()?.path,
-   item => task(() => openOriginal(item, false)),
-   item => task(async () => {
-    settings.references = await repo.setNoteReference(item.path, false);
-    refreshReferences();
-    checkpoint();
-    notify('已移除引用，原文件仍保留在原位置。');
-   })
-  );
  }
 
  async function revealNote(path: string) {
-  const parents: string[] = [];
-  for (let directory = parent(path); directory; directory = parent(directory)) {
-   parents.unshift(directory);
-  }
+  folderOrder = await repo.folderOrder();
+  const parents = ancestors(folderOrder, path);
   for (const directory of parents) {
    if (expanded.size >= 300 && !expanded.has(directory)) {
     notify('展开的目录已达上限，请折叠部分目录。');
@@ -552,6 +655,7 @@ async function main(){
 
  async function openOriginal(item: NoteReference, add: boolean) {
   const {path, location} = item;
+  const destination = selectedParent();
   if (externalNote(path)) {
    locations.set(path, location);
   }
@@ -595,17 +699,18 @@ async function main(){
    }
    await freeze(async () => {
     await model.select(path, undefined, prepared);
-    if (externalNote(path)) {
+    const chosen = model.current()?.path ?? path;
+    if (add && !referenced(chosen)) {
+     settings.references = await repo.setNoteReference(chosen, true, destination);
+     notify(desktop ? '已添加原文件，修改将保存到 ' + location : '浏览器仅模拟原文件，修改仅保存在示例中。');
+    }
+    if (referenced(chosen)) {
+     await revealNote(chosen);
+    } else {
      selected = null;
      renderTree();
-     if (add) {
-      settings.references = await repo.setNoteReference(path, true);
-      notify(desktop ? '已添加原文件，修改将保存到 ' + location : '浏览器仅模拟原文件，修改仅保存在示例中。');
-     }
-     refreshReferences();
-    } else {
-     await revealNote(path);
     }
+    refreshReferences();
     await saveSession();
    });
   } catch (error) {
@@ -634,38 +739,172 @@ async function main(){
   }
  }
 
- async function create(folder:boolean,inFolder?:string){
-  if(!settings.root){await chooseRoot();if(!settings.root)return;}
-  inFolder??=selectedParent();const name=await ask(folder?'新建文件夹':'新建笔记','保存位置：'+(inFolder||'笔记根目录'),folder?'新建文件夹':'未命名笔记',folder?'创建文件夹':'创建笔记');if(!name)return;
-  if(!folder&&module!=='notes')await switchModule('notes');
-  await freeze(async()=>{const path=await repo.create(inFolder!,name,folder);if(inFolder)expanded.add(inFolder);
-  selected={path,name:basename(path),kind:folder?'folder':'note'};await refreshTree();
-  if(!folder){await model.select(path,'edit');}else{if(expanded.size<300){expanded.add(path);directories.set(path,[]);}flatten();}checkpoint();});
+ async function create(folder: boolean, inFolder = selectedParent()) {
+  if (!folder && module !== 'notes') {
+   await switchModule('notes');
+  }
+  if (!folder && !settings.root && desktop) {
+   await freeze(async () => {
+    const original = await repo.saveNoteCopy('', true);
+    if (!original) {
+     return;
+    }
+    locations.set(original.path, original.location);
+    settings.references = await repo.setNoteReference(original.path, true, inFolder);
+    await revealNote(original.path);
+    await model.select(original.path, 'edit');
+    checkpoint();
+   });
+   return;
+  }
+  const directory = virtual(inFolder) ? '' : inFolder;
+  const actual = diskLocation(settings.root, directory);
+  const message = folder
+   ? '保存位置：' + (treePath(inFolder) || '笔记根目录') + '\n只创建分组，不创建磁盘目录。'
+   : '保存位置：' + (actual || '浏览器示例');
+  const name = await ask(folder ? '新建文件夹' : '新建笔记', message,
+   folder ? '新建文件夹' : '未命名笔记', folder ? '创建文件夹' : '创建笔记');
+  if (!name) {
+   return;
+  }
+  await freeze(async () => {
+   const path = await repo.create(inFolder, name, folder);
+   if (externalNote(path)) {
+    settings = await repo.settings();
+    const item = settings.references?.find(ref => ref.path === path);
+    if (item) {
+     locations.set(path, item.location);
+    }
+   }
+   if (inFolder && expanded.size < 300) {
+    expanded.add(inFolder);
+   }
+   if (folder && expanded.size < 300) {
+    expanded.add(path);
+   }
+   selected = {path, name, kind: folder ? 'folder' : 'note'};
+   await refreshTree();
+   if (!folder) {
+    await model.select(path, 'edit');
+   }
+   checkpoint();
+  });
  }
- async function rename(){
-  if(!selected){notify('请先在文件树中选择一个项目。');return;}const target=selected;
-  const name=await ask('重命名','已有笔记中的相对链接不会自动改写；重命名后可能需要手动修复。',target.name,'重命名');if(!name)return;
-  await freeze(async()=>{clearTimeout(snapshotTimer);await snapshotTail.catch(()=>{});const release=await model.beginFileOperation();try{const next=await repo.rename(target.path,name);model.remap(target.path,next);
-  expanded=new Set([...expanded].map(p=>belongs(p,target.path)?next+p.slice(target.path.length):p));
-  selected={path:next,name:basename(next),kind:target.kind};directories.clear();await refreshTree();checkpoint();}finally{release();}});
+
+ async function removeFromTree(target: Entry) {
+  await freeze(async () => {
+   settings.references = await repo.setNoteReference(target.path, false);
+   selected = null;
+   await refreshTree();
+   refreshReferences();
+   checkpoint();
+   notify('已从树中移除，原文件仍保留在原位置。');
+  });
  }
- async function recycle(){
-  if(!selected){notify('请先选择要移至回收站的项目。');return;}const target=selected;
-  if(!await ask('移至回收站','将“'+target.name+'”'+(target.kind==='folder'?'及其所有内容':'')+'移至系统回收站？',undefined,'移至回收站'))return;
-  await freeze(async()=>{clearTimeout(snapshotTimer);await snapshotTail.catch(()=>{});const release=await model.beginFileOperation();try{await repo.recycle(target.path);model.remove(target.path);for(const p of [...expanded])if(belongs(p,target.path))expanded.delete(p);selected=null;directories.clear();await refreshTree();checkpoint();}finally{release();}});
+
+ async function changeNote(target: Entry, deleting: boolean) {
+  await freeze(async () => {
+   clearTimeout(snapshotTimer);
+   await snapshotTail.catch(() => {});
+   const release = await model.beginFileOperation();
+   try {
+    const original = await repo.prepareNote(target.path);
+    if (deleting) {
+     const message = '确定将以下原文件移至系统回收站？\n' + original;
+     if (!await ask('移至回收站', message, undefined, '移至回收站')) {
+      return;
+     }
+     await repo.recycle(target.path);
+     selected = null;
+     model.remove(target.path);
+    } else {
+     const name = await ask('重命名', '原文件：' + original + '\n已有链接不会自动改写。',
+      target.name, '重命名', original);
+     if (!name) {
+      return;
+     }
+     const path = await repo.rename(target.path, name);
+     selected = {...target, path, name: basename(path)};
+     if (externalNote(path)) {
+      locations.set(path, original.replace(/[^\\/]+$/, () => basename(path)));
+     }
+     model.remap(target.path, path);
+    }
+    settings = await repo.settings();
+    locations.delete(target.path);
+    for (const item of settings.references ?? []) {
+     locations.set(item.path, item.location);
+    }
+    await refreshTree();
+    refreshReferences();
+    await syncNotes();
+    await saveSession();
+   } catch (error) {
+    report(error, target.path);
+   } finally {
+    release();
+   }
+  });
+ }
+
+ async function rename() {
+  const target = selected;
+  if (!target) {
+   notify('请先在笔记树中选择一个项目。');
+   return;
+  }
+  if (target.kind === 'note') {
+   return changeNote(target, false);
+  }
+  const name = await ask('重命名', '只更改分组名称，磁盘目录保持不变。', target.name, '重命名');
+  if (name) {
+   await freeze(async () => {
+    await repo.rename(target.path, name);
+    await refreshTree();
+   });
+  }
+ }
+
+ async function recycle() {
+  const target = selected;
+  if (!target) {
+   notify('请先在笔记树中选择一个项目。');
+   return;
+  }
+  if (target.kind === 'note') {
+   return changeNote(target, true);
+  }
+  const message = '移除“' + target.name + '”后，直属笔记和子分组将回到上一级。原文件和磁盘目录都会保留。';
+  if (await ask('移除分组', message, undefined, '移除分组')) {
+   await freeze(async () => {
+    await repo.recycle(target.path);
+    expanded.delete(target.path);
+    directories.delete(target.path);
+    selected = null;
+    await refreshTree();
+    checkpoint();
+   });
+  }
  }
  function showMenu(x:number,y:number){
   const target=selected;
   document.querySelector('.context-menu')?.remove();
   const menu = document.createElement('div');
   menu.className = 'context-menu';
-  menu.innerHTML = '<button data-action="note">新建笔记</button><button data-action="import">添加笔记</button><button data-action="folder">'+(target?.kind==='folder'?'新建子文件夹':'新建文件夹')+'</button>'+(target?.kind==='folder'?'<button data-action="sibling-folder">新建同级文件夹</button>':'')+'<hr><button data-action="rename"'+(!target?' disabled':'')+'>重命名</button><button data-action="delete" class="danger"'+(!target?' disabled':'')+'>移至回收站</button>';
+  menu.innerHTML = '<button data-action="note">新建笔记</button><button data-action="import">添加笔记</button><button data-action="folder">'+(target?.kind==='folder'?'新建子文件夹':'新建文件夹')+'</button>'+(target?.kind==='folder'?'<button data-action="sibling-folder">新建同级文件夹</button>':'')+'<hr><button data-action="rename"'+(!target?' disabled':'')+'>重命名</button><button data-action="delete" class="danger"'+(!target?' disabled':'')+'>' + (target?.kind === 'folder' ? '移除分组' : '移至回收站') + '</button>';
+  if (target?.kind === 'note') {
+   const remove = document.createElement('button');
+   remove.textContent = '从树中移除';
+   remove.title = '保留原文件和已打开的窗格';
+   remove.onclick = () => task(() => removeFromTree(target));
+   menu.querySelector('[data-action="delete"]')!.before(remove);
+  }
   document.body.append(menu);
   menu.style.left=Math.max(4,Math.min(x,window.innerWidth-menu.offsetWidth-4))+'px';menu.style.top=Math.max(4,Math.min(y,window.innerHeight-menu.offsetHeight-4))+'px';
   if(target){
-   const siblings=applyFolderOrder(directories.get(parent(target.path))||[],orderFor(parent(target.path))).filter(entry=>entry.kind===target.kind),index=siblings.findIndex(entry=>key(entry.path)===key(target.path));
+   const siblings=applyFolderOrder(directories.get(treeParent(folderOrder, target.path))||[],orderFor(treeParent(folderOrder, target.path))).filter(entry=>entry.kind===target.kind),index=siblings.findIndex(entry=>key(entry.path)===key(target.path));
    const section=document.createElement('div');section.innerHTML='<hr><button data-action="up"'+(index<=0?' disabled':'')+'>上移</button><button data-action="down"'+(index<0||index>=siblings.length-1?' disabled':'')+'>下移</button><button data-action="move">移动到…</button><button data-action="reset-order">恢复同级默认排序</button>';menu.append(section);
-   section.onclick=event=>{const action=(event.target as HTMLElement).dataset.action;if((event.target as HTMLButtonElement).disabled)return;if(action==='up')task(()=>stepFolder(target,-1));if(action==='down')task(()=>stepFolder(target,1));if(action==='move')task(()=>moveFolder(target));if(action==='reset-order')task(()=>arrangeFolder({source:'',parent:parent(target.path),placement:'reset'}));};
+   section.onclick=event=>{const action=(event.target as HTMLElement).dataset.action;if((event.target as HTMLButtonElement).disabled)return;if(action==='up')task(()=>stepFolder(target,-1));if(action==='down')task(()=>stepFolder(target,1));if(action==='move')task(()=>moveFolder(target));if(action==='reset-order')task(()=>arrangeFolder({source:'',parent:treeParent(folderOrder, target.path),placement:'reset'}));};
   }
   menu.style.top=Math.max(4,Math.min(y,window.innerHeight-menu.offsetHeight-4))+'px';menu.setAttribute('aria-label','文件操作');
   menu.addEventListener('keydown',event=>{const buttons=[...menu.querySelectorAll<HTMLButtonElement>('button:not(:disabled)')],index=buttons.indexOf(document.activeElement as HTMLButtonElement);if(event.key==='Escape'){menu.remove();tree.focus();}if(event.key==='ArrowDown'||event.key==='ArrowUp'){event.preventDefault();buttons[(index+(event.key==='ArrowDown'?1:-1)+buttons.length)%buttons.length]?.focus();}});
@@ -683,7 +922,7 @@ async function main(){
     task(() => create(true));
    }
    if (action === 'sibling-folder' && target) {
-    task(() => create(true, parent(target.path)));
+    task(() => create(true, treeParent(folderOrder, target.path)));
    }
    if (action === 'rename') {
     task(rename);
@@ -884,7 +1123,7 @@ async function main(){
  document.getElementById('nav-text')!.onclick=()=>task(()=>switchModule('text'));
  document.getElementById('nav-clipboard')!.onclick=()=>task(()=>switchModule('clipboard'));
  document.getElementById('choose-root')!.onclick=()=>task(chooseRoot);
- document.getElementById('workspace-name')!.onclick=()=>{if(settings.root)selectRoot();else task(chooseRoot);};
+ document.getElementById('workspace-name')!.onclick=()=>{selectRoot();};
  document.getElementById('new-note')!.onclick=()=>task(()=>create(false));
  document.getElementById('import-markdown')!.onclick = () => task(addMarkdown);
  document.getElementById('new-folder')!.onclick=()=>task(()=>create(true));
@@ -913,7 +1152,7 @@ async function main(){
  });
  updateShell();
  try{await textModel.restore();if(desktop&&textModel.warning)notify(textModel.warning);}catch(error){notify('文本草稿恢复需要处理：'+asFault(error).message);}
- if (settings.root || settings.references?.length || settings.sessionNotes?.length) {
+ {
   await refreshTree();
   for(const record of settings.session.panes.slice(0,2)){
    if (!settings.root && !externalNote(record.path)) {

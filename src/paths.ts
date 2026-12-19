@@ -23,6 +23,16 @@ export function makeLink(source: string, target: string): string {
   const label=basename(target).replace(/\.md$/i,'').replace(/[\\[\]]/g,'\\$&');
   return '['+label+']('+relative+')';
 }
+/** 两个路径都由宿主复核，只将真实目录间的相对地址写入正文。 */
+export function fileLink(source: string, target: string): string {
+  const from = source.replaceAll('\\', '/');
+  const to = target.replaceAll('\\', '/');
+  if (!/^[a-z]:\//i.test(from) || !/^[a-z]:\//i.test(to) || key(from.slice(0, 2)) !== key(to.slice(0, 2))) {
+    throw new Error('无法在不同盘符之间插入相对链接。');
+  }
+  return makeLink(from.slice(3), to.slice(3));
+}
+
 export type Destination =
   | {kind: 'external'; url: string}
   | {kind: 'note'; path: string; fragment: string}
@@ -61,7 +71,7 @@ export function resolveLink(source: string, href: string): Destination {
 }
 export function resolveImage(source: string, href: string): string {
   if (externalNote(source)) {
-    throw new Error('外部笔记未授权读取相邻图片。');
+    throw new Error('此笔记未授权读取相邻图片。');
   }
   const decoded=decodeURIComponent(href);
   if(/^(?:[a-z][a-z\d+.-]*:|[/\\])/i.test(decoded))throw new Error('仅显示笔记文件夹内的图片');

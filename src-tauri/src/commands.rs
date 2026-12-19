@@ -2,7 +2,7 @@ use crate::{
     app,
     autostart::{Autostart, Change, Status},
     files::{Entry, Fault, Note, Result},
-    folder_order::{FolderAction, FolderOrder, FolderResult, FolderStore},
+    folder_order::{FolderAction, FolderOrder},
     local_links::{Handler, LinkGrant},
     native,
     note_import::Reference,
@@ -17,7 +17,7 @@ use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 use tauri_plugin_global_shortcut::GlobalShortcutExt;
 #[tauri::command]
 pub fn get_settings(state: State<AppState>) -> Settings {
-    state.get()
+    state.get().tree_settings()
 }
 #[tauri::command]
 pub fn get_autostart_status(autostart: State<Autostart>) -> Status {
@@ -39,68 +39,62 @@ pub async fn set_workspace(root: String, state: State<'_, AppState>) -> Result<S
         s.temporary_notes.clear();
     })?;
     state.folders.lock().unwrap().clear();
+    *state.note_operation.lock().unwrap() = None;
     state.text.lock().unwrap().clear_notes();
-    Ok(settings)
+    Ok(settings.tree_settings())
 }
 #[tauri::command]
 pub async fn list_entries(parent: String, state: State<'_, AppState>) -> Result<Vec<Entry>> {
-    let _g = state.io.lock().unwrap();
-    let ws = state.workspace()?;
-    let entries = ws.list(&parent)?;
-    let canonical_parent = ws.rel(&ws.resolve(&parent)?);
+    let _guard = state.io.lock().unwrap();
+    state.workspace()?.list(&parent)
+}
+
+#[tauri::command]
+pub async fn folder_order(state: State<'_, AppState>) -> Result<FolderOrder> {
+    let _guard = state.io.lock().unwrap();
+    let settings = state.get();
+    Ok(state
+        .folders
+        .lock()
+        .unwrap()
+        .snapshot(&settings, &state.data))
+}
+
+#[tauri::command]
+pub async fn save_tree_layout(
+    order: FolderOrder,
+    action: Option<FolderAction>,
+    state: State<'_, AppState>,
+) -> Result<FolderOrder> {
+    let _guard = state.io.lock().unwrap();
+    let settings = state.get();
+    if state.folders.lock().unwrap().pending_settings {
+        state.change(|_| {})?;
+        state.folders.lock().unwrap().pending_settings = false;
+    }
     state
         .folders
         .lock()
         .unwrap()
-        .listed(&ws, &state.data, &canonical_parent, &entries);
-    Ok(entries)
+        .save(&settings, &state.data, order, action)
 }
-#[tauri::command]
-pub async fn folder_order(state: State<'_, AppState>) -> Result<FolderOrder> {
-    let _g = state.io.lock().unwrap();
-    let ws = state.workspace()?;
-    Ok(state.folders.lock().unwrap().snapshot(&ws, &state.data))
-}
-#[tauri::command]
-pub async fn arrange_folder(
-    action: FolderAction,
-    state: State<'_, AppState>,
-) -> Result<FolderResult> {
-    let _g = state.io.lock().unwrap();
-    let ws = state.workspace()?;
-    let mut moved_source = None;
-    if !matches!(action.placement, crate::folder_order::Placement::Reset) {
-        let full = ws.resolve(&action.source)?;
-        let destination = ws.resolve(&action.parent)?;
-        // Same-parent ordering is metadata only. Only actual disk moves are blocked.
-        if full.parent() != Some(destination.as_path()) {
-            state.text.lock().unwrap().protect(&full)?;
-            moved_source = Some(full);
-        }
-    }
-    let result = state
-        .folders
-        .lock()
-        .unwrap()
-        .arrange(&ws, &state.data, action)?;
-    if result.moved {
-        if let Some(source) = moved_source {
-            state
-                .text
-                .lock()
-                .unwrap()
-                .notes_moved(&source, &ws.resolve(&result.path)?, &ws.root);
-        }
-    }
-    Ok(result)
-}
+
 #[tauri::command]
 pub async fn retry_folder_order(root: String, state: State<'_, AppState>) -> Result<FolderOrder> {
-    let _g = state.io.lock().unwrap();
-    let ws = state.workspace()?;
-    FolderStore::check_root(&ws, &root)?;
-    state.folders.lock().unwrap().retry(&ws, &state.data, &root)
+    let _guard = state.io.lock().unwrap();
+    let settings = state.get();
+    if root != settings.root.clone().unwrap_or_default() {
+        return Err(Fault::new("workspace", "笔记库已切换。"));
+    }
+    let mut store = state.folders.lock().unwrap();
+    store.clear();
+    let order = store.snapshot(&settings, &state.data);
+    if let Some(message) = order.warning {
+        return Err(Fault::new("order", message));
+    }
+    Ok(order)
 }
+
 #[tauri::command]
 pub async fn read_note(
     path: String,
@@ -121,12 +115,13 @@ pub async fn read_note(
             "该文件已在文本编辑中打开，请切换到已有标签。",
         ));
     }
-    let note = source.read(allow_large)?;
-    state
-        .text
-        .lock()
-        .unwrap()
-        .remember_note(source.full, note.path.clone())?;
+    let mut note = source.read(allow_large)?;
+    let mut text = state.text.lock().unwrap();
+    let id = text_files::identity(&source.full)?;
+    note.alias = text
+        .owning_note(&source.full, &id)
+        .filter(|owner| owner != &path);
+    text.remember_note(source.full, note.path.clone())?;
     Ok(note)
 }
 #[tauri::command]
@@ -157,10 +152,13 @@ pub async fn save_note(
     let before = linked
         .then(|| text_files::identity(&source.full))
         .transpose()?;
+    let pinned = state.get().pinned_path(&source.full);
     let (version, identity) = source.save(&text, &version)?;
     state.text.lock().unwrap().note_saved(&source.full);
     if let Some(identity) = &identity {
         state.update_note_identity(&path, identity.clone())?;
+    } else if let Some(alias) = pinned {
+        state.update_note_identity(&alias, text_files::identity(&source.full)?)?;
     }
     if let Some(before) = before {
         let after = match identity {
@@ -180,7 +178,10 @@ pub async fn create_entry(
     state: State<'_, AppState>,
 ) -> Result<String> {
     let _g = state.io.lock().unwrap();
-    state.workspace()?.create(&parent, &name, folder)
+    if folder || name.to_lowercase().starts_with(".shiye-") {
+        return Err(Fault::new("name", "请选择有效的笔记名称。"));
+    }
+    state.workspace()?.create(&parent, &name, false)
 }
 
 /// 选择文件时不持有文件锁，选定后再以当前笔记库判断归属。
@@ -228,12 +229,13 @@ pub async fn set_note_reference(
         current.session_notes = settings.session_notes;
         current.temporary_notes = settings.temporary_notes;
     })?;
-    Ok(saved.references)
+    Ok(saved.tree_settings().references)
 }
 
 #[tauri::command]
 pub async fn save_note_copy(
     text: String,
+    creating: Option<bool>,
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<Reference>> {
@@ -241,7 +243,11 @@ pub async fn save_note_copy(
     let Some(selected) = app
         .dialog()
         .file()
-        .set_title("另存笔记副本")
+        .set_title(if creating.unwrap_or_default() {
+            "新建笔记"
+        } else {
+            "另存笔记副本"
+        })
         .add_filter("Markdown", &["md"])
         .blocking_save_file()
     else {
@@ -268,40 +274,35 @@ pub async fn save_note_copy(
 }
 
 #[tauri::command]
+pub async fn prepare_note_operation(
+    path: String,
+    state: State<'_, AppState>,
+) -> Result<crate::note_operations::Confirmation> {
+    state.prepare_operation(&path)
+}
+
+#[tauri::command]
+pub async fn note_link_paths(
+    source: String,
+    target: String,
+    state: State<'_, AppState>,
+) -> Result<(String, String)> {
+    state.link_paths(&source, &target)
+}
+
+#[tauri::command]
 pub async fn rename_entry(
     path: String,
     name: String,
+    ticket: String,
     state: State<'_, AppState>,
 ) -> Result<String> {
-    let _g = state.io.lock().unwrap();
-    let ws = state.workspace()?;
-    let full = ws.resolve(&path)?;
-    let old = ws.rel(&full);
-    state.text.lock().unwrap().protect(&full)?;
-    let mut folders = state.folders.lock().unwrap();
-    folders.snapshot(&ws, &state.data);
-    let result = ws.rename(&path, &name)?;
-    state
-        .text
-        .lock()
-        .unwrap()
-        .notes_moved(&full, &ws.resolve(&result)?, &ws.root);
-    folders.renamed(&ws, &state.data, &old, &result);
-    Ok(result)
+    state.apply_operation(&path, &ticket, Some(&name))
 }
+
 #[tauri::command]
-pub async fn recycle_entry(path: String, state: State<'_, AppState>) -> Result<()> {
-    let _g = state.io.lock().unwrap();
-    let ws = state.workspace()?;
-    let full = ws.resolve(&path)?;
-    let canonical = ws.rel(&full);
-    state.text.lock().unwrap().protect(&full)?;
-    let mut folders = state.folders.lock().unwrap();
-    folders.snapshot(&ws, &state.data);
-    ws.recycle(&path)?;
-    state.text.lock().unwrap().notes_recycled(&full);
-    folders.recycled(&ws, &state.data, &canonical);
-    Ok(())
+pub async fn recycle_entry(path: String, ticket: String, state: State<'_, AppState>) -> Result<()> {
+    state.apply_operation(&path, &ticket, None).map(|_| ())
 }
 #[tauri::command]
 pub async fn read_image(path: String, state: State<'_, AppState>) -> Result<String> {

@@ -47,7 +47,16 @@ export class Workbench {
         if(!allowed)throw error;
         note=await this.repo.read(path,true);
       }
-      if(current())return new Document(note);
+      if (current()) {
+        const alias = note.alias;
+        if (alias) {
+          const owner = this.panes.find(doc => key(doc.path) === key(alias));
+          if (owner) {
+            return owner;
+          }
+        }
+        return new Document(note);
+      }
     }catch(error){if(current())throw error;}
   }
   async beginFileOperation():Promise<()=>void>{
@@ -55,8 +64,7 @@ export class Workbench {
     this.fileOperation=true;this.request++;this.readEpoch++;
     let released=false;
     const release=()=>{if(!released){released=true;this.fileOperation=false;}};
-    // Repository reads cannot be aborted. Their results are invalidated immediately,
-    // so a slow read never delays moving a directory after all writes have finished.
+    // 无法中断已发出的读取。让旧结果失效，等写入完成后再操作原件。
     try{await this.flushAll();return release;}
     catch(error){release();throw error;}
   }
@@ -101,7 +109,14 @@ export class Workbench {
     if (!next || token !== this.request) {
       return;
     }
-    const index=this.panes.length?this.active:0, previous=this.panes[index];
+    const owner = this.panes.indexOf(next);
+    if (owner >= 0) {
+      this.active = owner;
+      this.onChange(false);
+      return;
+    }
+    const index = this.panes.length ? this.active : 0;
+    const previous = this.panes[index];
     if(previous)await this.flush(previous);
     if(token!==this.request)return;
     if(previous)this.release(previous);
@@ -113,7 +128,12 @@ export class Workbench {
     const token=++this.request;
     if(key(source.path)===key(path)){this.active=this.panes.indexOf(source);this.onChange(false);return;}
     const next=await this.readDocument(path,()=>token===this.request&&!this.fileOperation);if(!next||token!==this.request)return;
-    const removed=this.panes.filter(d=>d!==source&&d!==next);
+    if (next === source) {
+      this.active = this.panes.indexOf(source);
+      this.onChange(false);
+      return;
+    }
+    const removed = this.panes.filter(doc => doc !== source && doc !== next);
     for(const doc of removed)await this.flush(doc);
     if(token!==this.request||!this.panes.includes(source))return;
     removed.forEach(d=>this.release(d));

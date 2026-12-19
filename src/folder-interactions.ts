@@ -1,13 +1,12 @@
-import type {Entry, FolderAction} from './types';
-import {folderDropIntent} from './folder-tree';
-import {basename, belongs, key, parent} from './paths';
+import type {Entry, FolderAction, FolderOrder} from './types';
+import {ancestors, folderDropIntent, groupLabel, treeParent} from './folder-tree';
 import {escape} from './markdown';
 
 export type FolderIntent = Omit<FolderAction, 'root' | 'revision'>;
 
 export function treeDrag(options: {
  tree: HTMLElement; workspace: HTMLElement; entryAt(target: EventTarget | null): Entry | undefined;
- root(): string | null; busy(): boolean; render(): void; expanded(path: string): boolean;
+ layout(): FolderOrder; root(): string | null; busy(): boolean; render(): void; expanded(path: string): boolean;
  expand(path: string, valid: () => boolean): Promise<void>; drop(intent: FolderIntent): void;
  note(path: string, x: number, y: number): void; notify(message: string): void;
 }) {
@@ -34,12 +33,16 @@ export function treeDrag(options: {
     }
    }
   }
-  if (element) intent = folderDropIntent(drag.entry.path, targetPath, position);
+  const order = options.layout();
+  const source = drag.entry.path;
+  if (element) {
+   intent = folderDropIntent(source, targetPath, position, order);
+  }
   if (intent && element) {
    element.dataset.folderDrop = position;
-   const moving = key(parent(drag.entry.path)) !== key(intent.parent);
-   ghost.textContent = (moving ? '移动到 ' + (intent.parent || '笔记根目录') : '调整同级顺序') + (position === 'inside' ? '' : ' · ' + basename(targetPath) + (position === 'before' ? ' 之前' : ' 之后'));
-  } else ghost.textContent = basename(drag.entry.path) + (drag.entry.kind === 'note' && target?.closest('.note-content') ? ' · 拖入编辑区插入链接' : ' · 此处不能放置');
+   const moving = treeParent(order, source) !== intent.parent;
+   ghost.textContent = (moving ? '移动到 ' + (groupLabel(order, intent.parent) || '笔记根目录') : '调整同级顺序') + (position === 'inside' ? '' : ' · ' + groupLabel(order, targetPath) + (position === 'before' ? ' 之前' : ' 之后'));
+  } else ghost.textContent = drag.entry.name + (drag.entry.kind === 'note' && target?.closest('.note-content') ? ' · 拖入编辑区插入链接' : ' · 此处不能放置');
   const hover = intent && position === 'inside' && targetPath && !options.expanded(targetPath) ? targetPath : '';
   if (hover !== hoverPath) {
    clearTimeout(hoverTimer); hoverPath = hover;
@@ -96,30 +99,30 @@ export function treeDrag(options: {
 }
 
 /** A level at a time, so a destination picker never walks the entire workspace. */
-export async function chooseFolderDestination(source: string, list: (path: string) => Promise<Entry[]>, kind: Entry['kind'] = 'folder'): Promise<string | null> {
+export async function chooseFolderDestination(order: FolderOrder, source: string, list: (path: string) => Promise<Entry[]>, kind: Entry['kind'] = 'folder'): Promise<string | null> {
  const dialog = document.createElement('dialog'); dialog.className = 'modal folder-destination';
  dialog.setAttribute('aria-labelledby','folder-destination-title');
- dialog.innerHTML = '<h2 id="folder-destination-title">移动' + (kind === 'note' ? '笔记' : '文件夹') + '</h2><p>选择“' + escape(basename(source)) + '”的新位置。</p><nav class="folder-destination-nav" aria-label="目标目录导航"><button type="button" data-root class="secondary">笔记根目录</button><button type="button" data-up class="secondary">返回上级</button></nav><p class="folder-destination-path"></p><div class="folder-destination-list" aria-label="可进入的文件夹"></div><p class="form-error" role="status"></p><div class="modal-actions"><button data-cancel class="secondary">取消</button><button data-confirm class="primary">移到此目录</button></div>';
+ dialog.innerHTML = '<h2 id="folder-destination-title">移动' + (kind === 'note' ? '笔记' : '文件夹') + '</h2><p>选择“' + escape(groupLabel(order, source)) + '”的新位置。</p><nav class="folder-destination-nav" aria-label="目标目录导航"><button type="button" data-root class="secondary">笔记根目录</button><button type="button" data-up class="secondary">返回上级</button></nav><p class="folder-destination-path"></p><div class="folder-destination-list" aria-label="可进入的文件夹"></div><p class="form-error" role="status"></p><div class="modal-actions"><button data-cancel class="secondary">取消</button><button data-confirm class="primary">移到此目录</button></div>';
  document.body.append(dialog); dialog.showModal();
  const host = dialog.querySelector<HTMLElement>('.folder-destination-list')!, pathLabel = dialog.querySelector<HTMLElement>('.folder-destination-path')!, error = dialog.querySelector<HTMLElement>('.form-error')!;
  const confirm = dialog.querySelector<HTMLButtonElement>('[data-confirm]')!, up = dialog.querySelector<HTMLButtonElement>('[data-up]')!;
- let current = parent(source), generation = 0, result: string | null = null;
+ let current = treeParent(order, source), generation = 0, result: string | null = null;
  async function load(path: string) {
-  const token = ++generation; current = path; confirm.disabled = true; up.disabled = !path; error.textContent = ''; pathLabel.textContent = path || '笔记根目录'; host.textContent = '正在读取文件夹…';
+  const token = ++generation; current = path; confirm.disabled = true; up.disabled = !path; error.textContent = ''; pathLabel.textContent = [...ancestors(order, path), path].map(id => groupLabel(order, id)).join(' / ') || '笔记根目录'; host.textContent = '正在读取文件夹…';
   try {
    const entries = await list(path); if (token !== generation || !dialog.open) return;
    host.replaceChildren();
    for (const entry of entries.filter(entry => entry.kind === 'folder')) {
-    const button = document.createElement('button'); button.type = 'button'; button.className = 'destination-folder'; button.textContent = entry.name; button.title = entry.path;
-    button.disabled = belongs(entry.path,source); button.setAttribute('aria-label','进入文件夹 ' + entry.name);
+    const button = document.createElement('button'); button.type = 'button'; button.className = 'destination-folder'; button.textContent = entry.name; button.title = entry.name;
+    button.disabled = entry.path === source || ancestors(order, entry.path).includes(source); button.setAttribute('aria-label','进入文件夹 ' + entry.name);
     button.onclick = () => { void load(entry.path); }; host.append(button);
    }
    if (!host.childElementCount) host.textContent = '此目录没有子文件夹。';
-   confirm.disabled = key(path) === key(parent(source)) || belongs(path,source);
+   confirm.disabled = path === treeParent(order, source) || path === source || ancestors(order, path).includes(source);
   } catch (e) { if (token === generation && dialog.open) { host.replaceChildren(); error.textContent = String((e as Error).message || e); const retry = document.createElement('button'); retry.textContent = '重新读取'; retry.className = 'secondary'; retry.onclick = () => { void load(path); }; host.append(retry); } }
  }
  dialog.querySelector<HTMLButtonElement>('[data-root]')!.onclick = () => { void load(''); };
- up.onclick = () => { void load(parent(current)); };
+ up.onclick = () => { void load(treeParent(order, current)); };
  dialog.querySelector<HTMLButtonElement>('[data-cancel]')!.onclick = () => dialog.close();
  confirm.onclick = () => { if (!confirm.disabled) { result = current; dialog.close(); } };
  void load(current);

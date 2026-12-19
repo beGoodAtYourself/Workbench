@@ -27,6 +27,13 @@ pub struct Identity {
     pub index: u64,
 }
 
+impl Identity {
+    /// Windows 文件序号可能超过 JavaScript 的安全整数范围。
+    pub fn key(&self) -> String {
+        format!("{:x}:{:x}", self.volume, self.index)
+    }
+}
+
 #[derive(Clone, Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TextFile {

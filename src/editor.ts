@@ -5,7 +5,7 @@ import {editorBase} from './editor-base';
 import {markdown} from '@codemirror/lang-markdown';
 import {syntaxTree,syntaxHighlighting} from '@codemirror/language';
 import {Lexer} from 'marked';
-import {makeLink,basename,externalNote} from './paths';
+import {basename} from './paths';
 import type {Document} from './model';
 import {codeDescriptions,tokenHighlighter} from './code-languages';
 import {formatTransaction,type FormatAction,type FormatOptions} from './formatting';
@@ -38,15 +38,6 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
      const token=Lexer.lexInline(view.state.sliceDoc(node.from,node.to)).find(t=>t.type==='link');
      if(token&&token.type==='link'){event.preventDefault();link(token.href);return true;}return false;
     },
-    dragover:event=>{if(event.dataTransfer?.types.includes('application/x-shiye-note')){event.preventDefault();event.dataTransfer.dropEffect='link';return true;}return false;},
-    drop:(event,view)=>{
-     const target=event.dataTransfer?.getData('application/x-shiye-note');if(!target)return false;event.preventDefault();
-     if (externalNote(doc.path)) {
-      return true;
-     }
-     const pos=view.posAtCoords({x:event.clientX,y:event.clientY})??view.state.selection.main.head;
-     const text=makeLink(doc.path,target);view.dispatch({changes:{from:pos,insert:text},selection:{anchor:pos+text.length}});view.focus();return true;
-    }
    })
   ];
  }
@@ -65,7 +56,14 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
  const toolbar=formatToolbar(parent,view,format);updateToolbar=toolbar.update;
  requestAnimationFrame(()=>{if(!disposed)view.scrollDOM.scrollTop=doc.scroll;});
  return {view,format,
- insertLink(target:string,x:number,y:number){const pos=view.posAtCoords({x,y})??view.state.doc.length,text=makeLink(doc.path,target);view.dispatch({changes:{from:pos,insert:text},selection:{anchor:pos+text.length}});view.focus();},
+ insertLink(text: string, x: number, y: number) {
+  if (disposed) {
+   return;
+  }
+  const pos = view.posAtCoords({x, y}) ?? view.state.doc.length;
+  view.dispatch({changes: {from: pos, insert: text}, selection: {anchor: pos + text.length}});
+  view.focus();
+ },
  goTo(position:number){view.dispatch({selection:{anchor:position},effects:EditorView.scrollIntoView(position,{y:'start'})});view.focus();},
  destroy(){disposed=true;toolbar.destroy();doc.cursor=view.state.selection.main.head;doc.scroll=view.scrollDOM.scrollTop;memory.set(doc,view.state);view.destroy();}};
 }

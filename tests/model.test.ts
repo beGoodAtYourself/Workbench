@@ -185,3 +185,17 @@ describe('folder operation session guard',()=>{
   expect(model.panes).toEqual([]);expect(save).not.toHaveBeenCalled();expect(files.has('A.md')).toBe(false);
  });
 });
+
+it('同一原件的另一路径复用已有窗格和未保存缓冲', async () => {
+  const {model, read, save} = setup();
+  await model.select('A.md');
+  const initial = model.current();
+  model.edit(initial, '未保存');
+  read.mockResolvedValue({path: '别名.md', alias: 'A.md', text: '磁盘旧内容', version: 'A', size: 1});
+  await model.follow(initial, '别名.md');
+  expect(model.panes).toEqual([initial]);
+  await model.select('别名.md');
+  expect(model.current()).toBe(initial);
+  expect(model.current().text).toBe('未保存');
+  expect(save).not.toHaveBeenCalled();
+});
