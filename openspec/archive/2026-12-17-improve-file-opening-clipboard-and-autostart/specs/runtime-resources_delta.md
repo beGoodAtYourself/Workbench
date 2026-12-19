@@ -1,7 +1,7 @@
 # Delta: 剪贴板历史与后台资源
 
 **Change ID:** `improve-file-opening-clipboard-and-autostart`
-**Affects:** 修改 [PERF-02](../../../changes/add-text-editor-module/specs/runtime-resources_delta.md)，沿用 PERF-01、PERF-03～06，配合 [CLIP-03、CLIP-04](clipboard-view_delta.md)
+**Affects:** 修改 [PERF-02](../../2026-12-19-add-text-editor-module/specs/runtime-resources_delta.md)，沿用 PERF-01、PERF-03～06，配合 [CLIP-03、CLIP-04](clipboard-view_delta.md)
 
 ## ADDED
 

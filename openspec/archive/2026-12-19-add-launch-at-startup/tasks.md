@@ -1,6 +1,9 @@
 # Implementation Tasks: 开机自启动
 
 **Change ID:** `add-launch-at-startup`
+**Status:** Archived — 按用户要求提前归档，真实登录等实机验收待完成
+
+> 2026-12-19 提前归档。下列勾选及实施记录保留当时的状态，8 项未勾选。后续复核见[待验收清单](pending-acceptance.md)。
 
 **进度：** 2026-10-14 代码、自动化、原生启动及安装生命周期验证完成，真实登录和部分人工场景待验收。详情见 [verification.md](verification.md)。
 

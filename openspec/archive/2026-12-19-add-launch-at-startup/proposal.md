@@ -2,8 +2,10 @@
 
 **Change ID:** `add-launch-at-startup`
 **Created:** 2026-10-14
-**Status:** Implemented — Acceptance Pending
+**Status:** Archived — 按用户要求提前归档，真实登录等实机验收待完成
 **Implemented:** 2026-10-14
+
+> **归档说明**　下文记录 2026-10-14 的实现和验收范围。首次交互安装默认勾选、升级沿用旧选择和登录后记录剪贴板的规则见[正式规格](../../specs/desktop-shell.md)。[待验收清单](pending-acceptance.md)保留原有缺口。
 
 ## 问题与目标
 
@@ -48,7 +50,7 @@
 5. NSIS 使用安装器 hooks，仅在正常卸载且注册目标匹配被卸载的程序时删除该值。由于默认模板在 PREINSTALL hook 前就可能运行旧卸载器，实施采用锁定 CLI 2.11.4／bundler 2.9.4 的官方模板及四处小范围补丁，在 .onInit 读取快照、替换安装传递 /UPDATE、由专属 hook 处理 Run 值；上游原文与 MIT 许可证一并保留。升级保留开启／关闭状态，必要时更新路径；GUI 分支与真实登录的完整验收仍见下方状态。[Tauri NSIS 扩展接口](https://v2.tauri.app/distribute/windows-installer/#extending-the-installer)
 6. 开发构建和 `SHIYE_DATA_DIR` 隔离运行禁止写正式自启动值；原生验收同时使用独立应用 identifier 和独立注册值名。独立程序移动后旧路径不自动修复，说明中指引在新位置主动开启并保存，替换旧路径注册。
 
-当前工作区已有文件夹／笔记整理的未归档变更。本提案使用独立目录，不依赖其新增要求；实施时保留其他变更及其验收状态。
+提案创建时，文件夹和笔记整理尚未归档。本提案使用独立目录，不依赖其新增要求；实施时保留其他变更及其验收状态。
 
 ## 影响分析
 
@@ -59,7 +61,7 @@
 | 本地状态 | 是 | 运行时注册查询结果及错误；既有 settings.json 兼容 |
 | 前端 | 是 | 开关、目标位置、错误及重试；桥接类型和演示模式 |
 | 安装包 | 是 | NSIS hooks、正常卸载清理和升级状态保留 |
-| 正式规格 | 待归档 | 新增 SHELL-05、SHELL-06，修改 SHELL-01、SHELL-04 |
+| 正式规格 | 2026-12-19 提前归档 | 新增 SHELL-05、SHELL-06，修改 SHELL-01、SHELL-04 |
 
 ## 成功标准
 
@@ -87,4 +89,24 @@
 
 实现和发布产物已完成；148 项前端单元测试、68 项界面回归、54 项 Rust 测试、Clippy 与 8 项安装器控制流模拟通过。隔离 Windows 发布版的 14 项启动／注册／恢复场景通过，真实 60 秒隐藏卸载用时约 60.08 秒；正式拾页进程及 Run 值保持原状态。
 
-真实注销再登录、无主界面的托盘退出／快捷键入口组合、Windows 启动设置禁用及 GUI 跨版本升级仍须验收。2026-10-14 用户确认没有可用隔离登录环境，登录验收由用户后续完成；其他待验收项目保持原状态。当前不会将任务全部勾选或提前归档。完整证据与产物哈希见 [verification.md](verification.md)。
+真实注销再登录、无主界面的托盘退出／快捷键入口组合、Windows 启动设置禁用及 GUI 跨版本升级仍须验收。2026-10-14 用户确认没有可用隔离登录环境，登录验收由用户后续完成；其他待验收项目保持原状态。提前归档后仍保留所有未勾选项。完整证据与产物哈希见 [verification.md](verification.md)。
+
+---
+
+## Archive Information
+
+**Archived:** 2026-12-19T10:28:30+08:00
+**Duration:** 66 天（按创建日与归档日的本地日期差计算）
+**Outcome:** 已实现并按用户要求提前归档。24 项已勾选，8 项未勾选。真实登录、系统禁用、入口组合和图形升级等仍须[实机验收](pending-acceptance.md)。
+
+[任务记录](tasks.md)和[原版验证](verification.md)保留实施时的证据。2026-12-19 的[归档复检](../../../docs/verification/README.md#四项变更归档复检)覆盖当前代码的自动化测试。
+
+### Files Modified
+
+- `src/autostart-settings.ts`、`src-tauri/src/autostart.rs`、`src-tauri/src/startup.rs` 和 `src-tauri/windows/startup-hooks.nsh` 处理开关、启动来源及安装生命周期。
+- `scripts/check-startup-installer.mjs`、`scripts/startup-native-smoke.mjs` 和 `scripts/startup-installer-native.mjs` 分别覆盖模拟与隔离实机检查。
+
+### Specs Updated
+
+- [desktop-shell.md](../../specs/desktop-shell.md) 的 SHELL-01、04 区分手动唤起、后台复用及无主界面退出。SHELL-05、06 保留注册归属、失败恢复、路径和卸载保护。
+- 按[安装与剪贴板变更](../2026-12-17-improve-file-opening-clipboard-and-autostart/proposal.md)保留首次交互安装的默认勾选及后台记录。恢复上限按模块区分为两个笔记窗格和 12 个文本标签。

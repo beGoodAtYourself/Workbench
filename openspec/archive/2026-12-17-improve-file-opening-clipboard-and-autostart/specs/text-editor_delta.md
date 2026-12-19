@@ -1,7 +1,7 @@
 # Delta: 系统打开非 Markdown 文件
 
 **Change ID:** `improve-file-opening-clipboard-and-autostart`
-**Affects:** 修改 [TEXT-07](../../../changes/add-text-editor-module/specs/text-editor_delta.md)，沿用 TEXT-01～06、TEXT-08～09，配合 [SHELL-07](desktop-shell_delta.md) 与 [FILE-11](local-notes_delta.md)
+**Affects:** 修改 [TEXT-07](../../2026-12-19-add-text-editor-module/specs/text-editor_delta.md)，沿用 TEXT-01～06、TEXT-08～09，配合 [SHELL-07](desktop-shell_delta.md) 与 [FILE-11](local-notes_delta.md)
 
 ## ADDED
 

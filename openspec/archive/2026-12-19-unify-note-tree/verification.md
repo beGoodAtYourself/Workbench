@@ -56,9 +56,9 @@ node scripts/unified-tree-native.mjs (Join-Path $env:CARGO_TARGET_DIR 'debug\shi
 
 ## 归档顺序
 
-1. 复核[原文件夹整理](../../changes/add-folder-reordering-and-moves/specs/local-notes_delta.md)中的 FILE-07～09，再复核[单篇笔记整理](../../changes/add-note-reordering-and-moves/specs/local-notes_delta.md)中的 FILE-10 及其 [LINK-01](../../changes/add-note-reordering-and-moves/specs/note-links_delta.md)。
+1. 复核[原文件夹整理](../2026-12-19-add-folder-reordering-and-moves/specs/local-notes_delta.md)中的 FILE-07～09，再复核[单篇笔记整理](../2026-12-19-add-note-reordering-and-moves/specs/local-notes_delta.md)中的 FILE-10 及其 [LINK-01](../2026-12-19-add-note-reordering-and-moves/specs/note-links_delta.md)。
 2. 将[本次文件增量](specs/local-notes_delta.md)和[链接增量](specs/note-links_delta.md)应用于上述结果。保留分组排序、键盘及拖动规则，用布局更新替代物理迁移。增加 FILE-13，保留正式规格中 FILE-04、05 及 LINK-02～05 的保存、缺失与授权边界。
-3. 后续合并[文本编辑的 FILE-11](../../changes/add-text-editor-module/specs/local-notes_delta.md)时保留单一可写缓冲与文本占用保护。分组整理不受文本标签占用限制，改名和回收仍须复核。
+3. 后续合并[文本编辑的 FILE-11](../2026-12-19-add-text-editor-module/specs/local-notes_delta.md)时保留单一可写缓冲与文本占用保护。分组整理不受文本标签占用限制，改名和回收仍须复核。
 
 2026-12-19 已按以上顺序合并本次增量。先前的四项变更仍在各自的变更目录中，后续归档须保留已合并的 FILE-07～11 和 LINK-01 新规则。其他变更的历史验收状态保持原样。
 

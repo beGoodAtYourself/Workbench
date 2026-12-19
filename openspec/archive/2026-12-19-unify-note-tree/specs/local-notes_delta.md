@@ -1,7 +1,7 @@
 # Delta: 统一笔记树与原文件操作
 
 **Change ID:** `unify-note-tree`
-**Affects:** [正式笔记规格](../../../specs/local-notes.md)中的 FILE-01～03、06、11、12，[文件夹整理](../../../changes/add-folder-reordering-and-moves/specs/local-notes_delta.md)的 FILE-07～09，[单篇笔记整理](../../../changes/add-note-reordering-and-moves/specs/local-notes_delta.md)的 FILE-10。新增 FILE-13。FILE-04、05 继续适用。
+**Affects:** [正式笔记规格](../../../specs/local-notes.md)中的 FILE-01～03、06、11、12，[文件夹整理](../../2026-12-19-add-folder-reordering-and-moves/specs/local-notes_delta.md)的 FILE-07～09，[单篇笔记整理](../../2026-12-19-add-note-reordering-and-moves/specs/local-notes_delta.md)的 FILE-10。新增 FILE-13。FILE-04、05 继续适用。
 
 ## ADDED
 

@@ -2,7 +2,9 @@
 
 **Change ID:** `add-text-editor-module`
 **Created:** 2026-10-16
-**Status:** Implemented — Acceptance Pending
+**Status:** Archived — 按用户要求提前归档，实机验收待完成，保留内存超出预算
+
+> 2026-12-19 提前归档。下列勾选及实施记录保留当时的状态，10 项未勾选。后续复核见[待验收清单](pending-acceptance.md)。
 
 用户已于 2026-10-16 调用 openspec-apply 批准实施；勾选项只依据实际完成工作和验证更新。实施前确认 [proposal.md](proposal.md)、[design.md](design.md) 与五份增量规格一致；按 `/openspec-apply add-text-editor-module` 进入实施。本次不得把历史变更或待验收项目标记为完成。
 

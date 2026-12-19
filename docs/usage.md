@@ -56,7 +56,7 @@
 
 本次不包含跨标签／目录搜索、矩形列编辑、宏、插件兼容、语言服务器、调试或执行代码、FTP／云同步、文件对比、打印、系统文件关联、同文档克隆、多窗口及超大日志流式查看。浏览器预览只操作独立示例存储，原生文件对话框、字节保存和桌面生命周期以 Windows 发布版验收为准。
 
-**文本模块已实现，验收待完成（Implemented — Acceptance Pending），尚未归档。** 2026-10-26 18:30预约已执行，QA 8d0066c1b881538985f1b5a347a92b2dfd876e6793814b5cc76ccc6cd877172f 的56项已执行原生检查通过，工作区／shell保留partial。完整性能545／545帧有效；三轮工作集增长27.83984375／22.6484375／24.78125 MiB，Private Bytes增长28.796875／24.453125／26.20703125 MiB，三轮均超各20 MiB上限，完整结果budget-failed。静态样式复用未解决原生循环增长，全部有效失败与旧fb／d82／dfe／d1c5历史保留。自有测试进程已退出，18:56确认并通知恢复键鼠，一次性自动化已删除。系统入口、物理ENOSPC和历史待验／归档依赖继续保留，未归档。 [验证记录](../openspec/changes/add-text-editor-module/verification.md)、[交付哈希](verification/raw/text-editor-delivery.json)。使用新版前请在旧版选择「设置 → 退出拾页」。
+文本编辑已于 2026-12-19 提前归档。2026-10-26 的三轮重复操作中，私有工作集和 Private Bytes 增量均超过 20 MiB 预算。系统入口、原生剪贴板与实际磁盘空间耗尽等检查仍待完成。详见[待验收清单](../openspec/archive/2026-12-19-add-text-editor-module/pending-acceptance.md)、[验证记录](../openspec/archive/2026-12-19-add-text-editor-module/verification.md)和[交付哈希](verification/raw/text-editor-delivery.json)。使用新版前请在旧版选择「设置 → 退出拾页」。
 
 ## 开始记录
 
@@ -90,7 +90,7 @@
 
 ## 相关版本记录
 
-[文件夹整理](../openspec/changes/add-folder-reordering-and-moves/verification.md)和[单篇笔记整理](../openspec/changes/add-note-reordering-and-moves/verification.md)的历史验收保留。当前版本的拖动和分组操作按上表执行。[开机自启动改进](../openspec/changes/add-launch-at-startup/verification.md)的真实注销再登录等验收状态不变。
+[文件夹整理](../openspec/archive/2026-12-19-add-folder-reordering-and-moves/verification.md)和[单篇笔记整理](../openspec/archive/2026-12-19-add-note-reordering-and-moves/verification.md)的历史验收保留。当前版本的拖动和分组操作按上表执行。开机自启动已提前归档，真实注销后重新登录等场景见[待验收清单](../openspec/archive/2026-12-19-add-launch-at-startup/pending-acceptance.md)。
 
 ## 不用记 Markdown 语法也能排版
 
@@ -182,7 +182,7 @@
 
 设置会显示注册目标位置。独立程序移动后，在新位置主动开启并保存即可替换旧路径；注册已指向另一副本时，关闭／卸载当前副本不会删除另一副本的项。浏览器预览和开发构建提供不可用说明，其他设置仍可保存。
 
-原有自启动测试见[首次验证记录](../openspec/changes/add-launch-at-startup/verification.md)。安装选项、后台记录与真实登录的验收范围见[本次验证记录](../openspec/archive/2026-12-17-improve-file-opening-clipboard-and-autostart/verification.md)。
+原有自启动测试见[首次验证记录](../openspec/archive/2026-12-19-add-launch-at-startup/verification.md)。安装选项、后台记录与真实登录的验收范围见[本次验证记录](../openspec/archive/2026-12-17-improve-file-opening-clipboard-and-autostart/verification.md)。
 
 ## 开发与构建
 

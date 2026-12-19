@@ -2,6 +2,20 @@
 
 首版状态：2026-09-11 按用户要求提前归档。已完成检查与部分性能证据保留；剩余验收见 [待验收清单](deferred-tests.md)，继续按原计划延期。
 
+## 四项变更归档复检
+
+2026-12-19 在 `2eebc2e` 上重新检查当前实现。文件夹和单篇笔记整理按完成状态归档。自启动和文本编辑按用户要求提前归档，分别见[自启动待验收清单](../../openspec/archive/2026-12-19-add-launch-at-startup/pending-acceptance.md)和[文本编辑待验收清单](../../openspec/archive/2026-12-19-add-text-editor-module/pending-acceptance.md)。
+
+| 检查 | 本次结果 |
+|---|---|
+| `npm run check`、`npm run build` | 类型检查和生产构建通过 |
+| `npm test`、`npm run test:e2e -- --reporter=list` | 279 项单测和 128 项浏览器回归通过 |
+| `cargo test --locked --manifest-path src-tauri/Cargo.toml` | 94 项通过。另用 `SHIYE_LOG_REGRESSION` 指向测试日志，单独运行 `-- --ignored`，1 项只读回归通过 |
+| `cargo clippy --locked --manifest-path src-tauri/Cargo.toml --all-targets -- -D warnings` | 通过 |
+| `node scripts/check-startup-installer.mjs` | 11 项安装器模拟检查通过 |
+
+本次只复检自动化。原生验收、登录与安装生命周期、物理磁盘耗尽及性能测量仍采用各自的历史记录。下方 9 月两次整理验收中的磁盘移动属于当时的版本，当前整理行为见[统一笔记树规格](../../openspec/specs/local-notes.md)。
+
 ## 统一笔记树
 
 2026-12-18 完成 Windows x64 打包及 9 组隔离实机检查。跨盘同名笔记归组后保持原路径，验证了单篇原件改名和回收、分组移除、隐藏卸载与重启恢复。2026-12-19 归档复检通过。详见[验证记录与安装包哈希](../../openspec/archive/2026-12-19-unify-note-tree/verification.md)。原生文件选择器、无库保存对话框和安装向导未手动验证。
@@ -12,19 +26,19 @@
 
 ## 独立文本编辑模块
 
-2026-10-26 18:30预约已执行，QA 8d0066c1b881538985f1b5a347a92b2dfd876e6793814b5cc76ccc6cd877172f 的56项已执行原生检查通过，工作区／shell保留partial。完整性能545／545帧有效；三轮工作集增长27.83984375／22.6484375／24.78125 MiB，Private Bytes增长28.796875／24.453125／26.20703125 MiB，三轮均超各20 MiB上限，完整结果budget-failed。静态样式复用未解决原生循环增长，全部有效失败与旧fb／d82／dfe／d1c5历史保留。自有测试进程已退出，18:56确认并通知恢复键鼠，一次性自动化已删除。系统入口、物理ENOSPC和历史待验／归档依赖继续保留，未归档。
+2026-10-26 18:30预约已执行，QA 8d0066c1b881538985f1b5a347a92b2dfd876e6793814b5cc76ccc6cd877172f 的56项已执行原生检查通过，工作区／shell保留partial。完整性能545／545帧有效；三轮工作集增长27.83984375／22.6484375／24.78125 MiB，Private Bytes增长28.796875／24.453125／26.20703125 MiB，三轮均超各20 MiB上限，完整结果budget-failed。静态样式复用未解决原生循环增长，全部有效失败与旧fb／d82／dfe／d1c5历史保留。自有测试进程已退出，18:56确认并通知恢复键鼠，一次性自动化已删除。本项已于 2026-12-19 提前归档，系统入口、物理磁盘耗尽和历史待验项目仍未全部验收。
 
-程序及NSIS包位于 src-tauri/target/text-editor/，32项资源与封存QA相同；本轮原生及性能证据匹配当前8d0066c1封存QA哈希，完整性能仍为budget-failed，旧对话框、目录选择器与安装payload保留原哈希和限制。[当前验证](../../openspec/changes/add-text-editor-module/verification.md)、[本轮汇总](raw/text-editor-retest-20261026-evening.json)、[当前候选](raw/text-editor-candidate-styles-20261026.json)、[交付记录](raw/text-editor-delivery.json)。
+程序及NSIS包位于 src-tauri/target/text-editor/，32项资源与封存QA相同；本轮原生及性能证据匹配当前8d0066c1封存QA哈希，完整性能仍为budget-failed，旧对话框、目录选择器与安装payload保留原哈希和限制。[原版验证](../../openspec/archive/2026-12-19-add-text-editor-module/verification.md)、[本轮汇总](raw/text-editor-retest-20261026-evening.json)、[当前候选](raw/text-editor-candidate-styles-20261026.json)、[交付记录](raw/text-editor-delivery.json)。
 
 ## 开机自启动
 
 2026-10-14 的 `add-launch-at-startup` 增加默认关闭的当前用户登录后台启动、实际注册查询与失败恢复，以及升级／卸载的所属路径保护。类型检查、148 项前端单元测试、68 项界面回归、54 项 Rust 测试、Clippy、生产构建及 8 项安装器模拟通过。隔离发布版的 14 项原生启动／恢复和 8 组实际安装生命周期检查通过，12 次安装／卸载退出码均为 0；正式进程与 Run 值保持原状，QA 项已清理。
 
-正式程序与安装包在 `src-tauri/target/startup/release/`。详情见[本次验证记录](../../openspec/changes/add-launch-at-startup/verification.md)、[启动原始数据](raw/startup-native.json)、[安装原始数据](raw/startup-installer-native.json)及[产物哈希](raw/startup-delivery.json)。真实注销登录、完整系统入口、系统启动设置禁用及 GUI 跨版本升级仍待验收；实施状态为 Implemented — Acceptance Pending，尚未归档，首版历史延期项目保留。
+正式程序与安装包在 `src-tauri/target/startup/release/`。详情见[本次验证记录](../../openspec/archive/2026-12-19-add-launch-at-startup/verification.md)、[启动原始数据](raw/startup-native.json)、[安装原始数据](raw/startup-installer-native.json)及[产物哈希](raw/startup-delivery.json)。真实注销登录、完整系统入口、系统启动设置禁用及 GUI 跨版本升级仍待验收；本项已于 2026-12-19 提前归档，首版历史延期项目保留。
 
 ## 单篇 Markdown 笔记排序与移动
 
-2026-09-14 的 `add-note-reordering-and-moves` 补齐笔记拖动和菜单排序、跨目录移动及保存路径映射。类型检查、148 项单元测试、52 项界面回归、31 项 Rust 测试、Clippy 及生产构建通过。隔离 Windows WebView2 的 7 组原生检查验证内容哈希、BOM／CRLF、双窗格保存／撤销、重启及真实失败恢复。详见[本次验证记录](../../openspec/changes/add-note-reordering-and-moves/verification.md)和[原始报告](raw/note-moves-native.json)。首版历史延期项目状态不变。
+2026-09-14 的 `add-note-reordering-and-moves` 补齐笔记拖动和菜单排序、跨目录移动及保存路径映射。类型检查、148 项单元测试、52 项界面回归、31 项 Rust 测试、Clippy 及生产构建通过。隔离 Windows WebView2 的 7 组原生检查验证内容哈希、BOM／CRLF、双窗格保存／撤销、重启及真实失败恢复。详见[本次验证记录](../../openspec/archive/2026-12-19-add-note-reordering-and-moves/verification.md)和[原始报告](raw/note-moves-native.json)。首版历史延期项目状态不变。
 
 正式程序与 NSIS 安装包独立输出到 `src-tauri/target/note-moves/`，25 个前端资源哈希与原生验收一致，见[交付记录](raw/note-moves-delivery.json)。
 
@@ -32,7 +46,7 @@
 
 2026-09-14 的 `add-folder-reordering-and-moves` 已通过类型检查、128 项前端单元测试、39 项界面回归、24 项 Rust 测试、Clippy 和生产构建。隔离应用标识的 Windows WebView2 原生验收通过 7 组检查，覆盖真实移动、内容哈希、BOM/CRLF、双窗格新路径保存、重启与只读偏好失败恢复。正式标识程序和 NSIS 安装包输出至独立 `src-tauri/target/folder-moves/`，25 个前端资源哈希与隔离验收一致。
 
-真实隐藏 60 秒后 WebView 卸载、同一宿主经第二实例唤醒的检查也已通过，排序、新路径会话和文件哈希保持一致。详见[本次验证记录](../../openspec/changes/add-folder-reordering-and-moves/verification.md)、[原生报告](raw/folder-moves-native.json)、[隐藏恢复报告](raw/folder-moves-idle.json)与[交付哈希](raw/folder-moves-delivery.json)。首版历史延期的完整性能与安装兼容性验收保持原状态。
+真实隐藏 60 秒后 WebView 卸载、同一宿主经第二实例唤醒的检查也已通过，排序、新路径会话和文件哈希保持一致。详见[本次验证记录](../../openspec/archive/2026-12-19-add-folder-reordering-and-moves/verification.md)、[原生报告](raw/folder-moves-native.json)、[隐藏恢复报告](raw/folder-moves-idle.json)与[交付哈希](raw/folder-moves-delivery.json)。首版历史延期的完整性能与安装兼容性验收保持原状态。
 
 ## 编辑器高亮与便捷排版
 

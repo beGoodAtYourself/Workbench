@@ -49,9 +49,9 @@
 
 树节点记录稳定标识、父分组和顺序。宿主另行维护节点对应的文件来源。笔记库目录按需列出，原有单文件授权仅覆盖选定原件。树中的位置不参与文件寻址或授权。自动保存替换文件后更新文件身份，保留原节点和编辑会话。
 
-提案创建时，[本地笔记](../../specs/local-notes.md)已有 FILE-01～06、11～12，[链接与双分屏](../../specs/note-links.md)已有 LINK-01～05。归档时先复核[文件夹整理](../../changes/add-folder-reordering-and-moves/specs/local-notes_delta.md)与[单篇笔记整理](../../changes/add-note-reordering-and-moves/specs/local-notes_delta.md)，再按本次增量合并，保留键盘整理、会话保护和失败恢复。两项历史变更仍各自待归档。
+提案创建时，[本地笔记](../../specs/local-notes.md)已有 FILE-01～06、11～12，[链接与双分屏](../../specs/note-links.md)已有 LINK-01～05。归档时先复核[文件夹整理](../2026-12-19-add-folder-reordering-and-moves/specs/local-notes_delta.md)与[单篇笔记整理](../2026-12-19-add-note-reordering-and-moves/specs/local-notes_delta.md)，再按本次增量合并，保留键盘整理、会话保护和失败恢复。两项历史变更仍各自待归档。
 
-本次按[任务清单](tasks.md)、[笔记树增量](specs/local-notes_delta.md)和[链接增量](specs/note-links_delta.md)实施。后续合并[文本编辑增量](../../changes/add-text-editor-module/specs/local-notes_delta.md)时保留新的 FILE-11。
+本次按[任务清单](tasks.md)、[笔记树增量](specs/local-notes_delta.md)和[链接增量](specs/note-links_delta.md)实施。后续合并[文本编辑增量](../2026-12-19-add-text-editor-module/specs/local-notes_delta.md)时保留新的 FILE-11。
 
 ## 成功标准
 

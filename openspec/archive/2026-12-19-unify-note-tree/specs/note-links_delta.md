@@ -1,7 +1,7 @@
 # Delta: 从统一笔记树插入链接
 
 **Change ID:** `unify-note-tree`
-**Affects:** [LINK-01](../../../specs/note-links.md) 和[单篇笔记整理增量](../../../changes/add-note-reordering-and-moves/specs/note-links_delta.md)。沿用 LINK-02～05 和 [FILE-06](../../../specs/local-notes.md)。
+**Affects:** [LINK-01](../../../specs/note-links.md) 和[单篇笔记整理增量](../../2026-12-19-add-note-reordering-and-moves/specs/note-links_delta.md)。沿用 LINK-02～05 和 [FILE-06](../../../specs/local-notes.md)。
 
 ## ADDED
 

@@ -2,8 +2,10 @@
 
 **Change ID:** `add-folder-reordering-and-moves`
 **Created:** 2026-09-14
-**Status:** Implementation Complete
+**Status:** Archived
 **Completed:** 2026-09-14
+
+> **归档说明**　原提案和验收记录描述 2026-09-14 版本。当前按[统一笔记树](../2026-12-19-unify-note-tree/proposal.md)处理分组，实际目录及文件留在原处。
 
 ## 问题与目标
 
@@ -89,4 +91,24 @@
 
 ## 实施记录
 
-用户调用 `openspec-apply` 后已完成两类移动需求及全部实施任务。任务见 [tasks.md](tasks.md)，结果及交付见 [验证记录](verification.md)，增量见 [本地笔记规格](specs/local-notes_delta.md) 与 [拖拽链接规格](specs/note-links_delta.md)。正式规格合并与归档留在后续 `openspec-archive add-folder-reordering-and-moves` 阶段。
+用户调用 `openspec-apply` 后已完成两类移动需求及全部实施任务。任务见 [tasks.md](tasks.md)，结果及交付见 [验证记录](verification.md)，增量见 [本地笔记规格](specs/local-notes_delta.md) 与 [拖拽链接规格](specs/note-links_delta.md)。正式规格于 2026-12-19 合并。
+
+---
+
+## Archive Information
+
+**Archived:** 2026-12-19T10:28:30+08:00
+**Duration:** 96 天（按创建日与归档日的本地日期差计算）
+**Outcome:** 已完成实施及原版验收，20 项任务全部勾选。当前分组只改变笔记树布局。
+
+[任务记录](tasks.md)和[原版验证](verification.md)保留实施时的证据。2026-12-19 的[归档复检](../../../docs/verification/README.md#四项变更归档复检)覆盖当前代码的自动化测试。
+
+### Files Modified
+
+- `src/folder-tree.ts`、`src/folder-interactions.ts` 和 `src-tauri/src/folder_order.rs` 处理排序、落点及每库偏好。
+- `tests/folder-tree.test.ts`、`tests/e2e/folders.spec.ts`、`scripts/folder-native-smoke.mjs` 和 `scripts/folder-native-idle.mjs` 覆盖排序、原生操作及隐藏后恢复。
+
+### Specs Updated
+
+- [local-notes.md](../../specs/local-notes.md) 的 FILE-07～09 保留每库顺序、层级落点、取消和事务保护。补充长列表滚动场景，按 FILE-13 保持磁盘不变。
+- [note-links.md](../../specs/note-links.md) 的 LINK-01 区分树内整理与正文落点。分组不能插入正文，也不能用笔记作分组排序锚点。

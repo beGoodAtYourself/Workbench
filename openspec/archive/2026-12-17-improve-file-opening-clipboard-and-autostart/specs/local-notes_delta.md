@@ -1,7 +1,7 @@
 # Delta: 添加笔记直开原文件与侧栏引用
 
 **Change ID:** `improve-file-opening-clipboard-and-autostart`
-**Affects:** 新增 FILE-12，修改 FILE-05、FILE-06 和 [FILE-11](../../../changes/add-text-editor-module/specs/local-notes_delta.md)，沿用 FILE-01～04、FILE-07～10、EDIT-01～04 和 LINK-02
+**Affects:** 新增 FILE-12，修改 FILE-05、FILE-06 和 [FILE-11](../../2026-12-19-add-text-editor-module/specs/local-notes_delta.md)，沿用 FILE-01～04、FILE-07～10、EDIT-01～04 和 LINK-02
 
 ## ADDED
 

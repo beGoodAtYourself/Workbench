@@ -2,8 +2,10 @@
 
 **Change ID:** `add-text-editor-module`
 **Created:** 2026-10-16
-**Status:** Implemented — Acceptance Pending
+**Status:** Archived — 按用户要求提前归档，实机验收待完成，保留内存超出预算
 **Approved:** 2026-10-16 — 用户调用 openspec-apply
+
+> **归档说明**　下文为实施及复测时的记录。五份增量已按依赖顺序合并。原任务勾选状态和 `budget-failed` 结果保留，后续复核见[待验收清单](pending-acceptance.md)。
 
 ## 问题与目标
 
@@ -65,7 +67,7 @@
 | 前端模型／桥接 | 有 | 标签与视图解耦、显式保存策略、检索 Worker、文件命令及 demo 实现 |
 | UI | 有 | 第三个模块、菜单／工具条、标签、双视图、状态栏、搜索及关闭／冲突处理 |
 | 依赖／构建 | 有 | 评估增加 CodeMirror 搜索／XML 支持；语言模块、Worker 和编解码实现均随包离线提供 |
-| 正式规格 | 待归档 | 新增 TEXT-01～TEXT-09、FILE-11、PERF-06；修改 SHELL-03／04／05、PERF-01／02 与笔记链接跨模块行为 |
+| 正式规格 | 2026-12-19 提前归档 | 新增 TEXT-01～TEXT-09、FILE-11、PERF-06；修改 SHELL-03／04／05、PERF-01／02 与笔记链接跨模块行为 |
 
 ## 架构与兼容考虑
 
@@ -75,7 +77,7 @@
 4. 恢复文件保存正文、编辑版本、基准磁盘版本、编码／换行及视图元数据。恢复保存不清除原文件 dirty；持久化失败阻止会丢失内存缓冲的隐藏／退出／卸载。
 5. `Snapshot` 的笔记字段保留；新增文本会话采用独立存储。现有 `set_workspace` 重置会话、`save_snapshot` 两窗格校验和 `main.ts` 模块分支需按模块扩展，不能简单放宽全局数组限制。
 
-工作区已有 `add-folder-reordering-and-moves`、`add-note-reordering-and-moves` 与 `add-launch-at-startup` 的实现和未归档记录。本提案基于这些当前代码，仅在新目录记录需求；不覆盖其文档、验收状态或发布产物。归档时先合并这些变更，再应用本次桌面入口和文件操作增量；自启动 SHELL-05 的「最多两个文档会话」也需按本次资源规格更新。
+提案创建时，工作区已有 `add-folder-reordering-and-moves`、`add-note-reordering-and-moves` 与 `add-launch-at-startup` 的实现和未归档记录。本提案基于这些当前代码，仅在新目录记录需求；不覆盖其文档、验收状态或发布产物。归档时先合并这些变更，再应用本次桌面入口和文件操作增量；自启动 SHELL-05 的「最多两个文档会话」也需按本次资源规格更新。
 
 ## 成功标准
 
@@ -110,3 +112,27 @@
 功能参照 Notepad++ 官方用户手册的[界面与标签](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/user-interface.md)、[编辑](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/editing.md)和[搜索](https://github.com/notepad-plus-plus/npp-usermanual/blob/master/content/docs/searching.md)，访问日期 2026-10-16。本次范围与语义以本提案为准，正则采用 JavaScript Unicode 语义，不承诺 Notepad++ 搜索表达式兼容。
 
 评审文件：[设计](design.md)、[实施任务](tasks.md)、[文本编辑规格](specs/text-editor_delta.md)、[桌面入口增量](specs/desktop-shell_delta.md)、[资源增量](specs/runtime-resources_delta.md)、[笔记文件互操作增量](specs/local-notes_delta.md)、[笔记链接增量](specs/note-links_delta.md)。评审通过后使用 `/openspec-apply add-text-editor-module` 实施。
+
+---
+
+## Archive Information
+
+**Archived:** 2026-12-19T10:28:30+08:00
+**Duration:** 64 天（按创建日与归档日的本地日期差计算）
+**Outcome:** 已实现并按用户要求提前归档。64 项已勾选，10 项未勾选。系统入口和物理磁盘耗尽仍待实测，三轮保留内存均超出预算。详见[待验收清单](pending-acceptance.md)。
+
+[任务记录](tasks.md)和[原版验证](verification.md)保留实施时的证据。2026-12-19 的[归档复检](../../../docs/verification/README.md#四项变更归档复检)覆盖当前代码的自动化测试。
+
+### Files Modified
+
+- `src/text-workspace.ts`、`src/text-editor.ts`、`src/text-model.ts` 和 `src/text-search.worker.ts` 处理标签、编辑、保存状态及搜索。
+- `src-tauri/src/text_files.rs`、`src-tauri/src/text_encoding.rs` 和 `src-tauri/src/text_session.rs` 处理文件身份、编码、可靠写入及本机恢复。
+- `tests/e2e/text-lifecycle.spec.ts`、`scripts/text-recovery-native.mjs` 和 `scripts/text-native-performance.mjs` 覆盖生命周期、故障和性能。
+
+### Specs Updated
+
+- [text-editor.md](../../specs/text-editor.md) 补齐 TEXT-01～06、08～09，沿用 10 月 29 日的选区标注与 47 个编码选项。TEXT-07 保留原生拖放、系统打开及经确认的链接授权。
+- [desktop-shell.md](../../specs/desktop-shell.md) 的 SHELL-03～05 规定三模块切换、宿主复核暂存代次及首次唤起恢复。
+- [runtime-resources.md](../../specs/runtime-resources.md) 的 PERF-01、02 补充正文与恢复配额，保留宿主后台监听。PERF-06 规定完整进程集合、场景预算和重复操作测量。
+- [local-notes.md](../../specs/local-notes.md) 的 FILE-11 保留当前单一写会话、笔记添加与系统打开的交接规则。分组整理不占用磁盘文件。
+- [note-links.md](../../specs/note-links.md) 的 LINK-02、03、05 要求先校验授权再激活已有标签。暂存失败时保留原布局和缓冲。

@@ -1,7 +1,7 @@
 # Delta: 资源管理器打开文件与安装时选择自启动
 
 **Change ID:** `improve-file-opening-clipboard-and-autostart`
-**Affects:** 新增 SHELL-07，修改 [SHELL-03、SHELL-05](../../../changes/add-text-editor-module/specs/desktop-shell_delta.md) 和 [SHELL-06](../../../changes/add-launch-at-startup/specs/desktop-shell_delta.md)，沿用 SHELL-01、SHELL-02、SHELL-04
+**Affects:** 新增 SHELL-07，修改 [SHELL-03、SHELL-05](../../2026-12-19-add-text-editor-module/specs/desktop-shell_delta.md) 和 [SHELL-06](../../2026-12-19-add-launch-at-startup/specs/desktop-shell_delta.md)，沿用 SHELL-01、SHELL-02、SHELL-04
 
 ## ADDED
 

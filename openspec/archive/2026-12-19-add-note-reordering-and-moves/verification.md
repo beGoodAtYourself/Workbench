@@ -71,4 +71,4 @@ Windows 原生验收使用 `scripts/note-native-config.json` 的隔离标识 `lo
 | `shiye.exe` | 6,332,928 | `9bffea640ac5e756e467f897a18c3b9748d758c83a9ec17ffb4a9ee02dc607be` |
 | `bundle/nsis/拾页_0.1.0_x64-setup.exe` | 2,177,031 | `509d840bebfe31b09edea1dc628e4a26b5af48d515ebecb52c0a098c18fdda5d` |
 
-旧文件夹版程序与其历史验收文件保留。所有实施任务已完成，正式规格待依赖顺序归档时合并。
+旧文件夹版程序与其历史验收文件保留。所有实施任务已完成，正式规格已于 2026-12-19 按依赖顺序合并。

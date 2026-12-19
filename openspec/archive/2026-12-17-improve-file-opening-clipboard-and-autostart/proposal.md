@@ -44,7 +44,7 @@
 
 - 笔记选择器与系统打开共用原文件校验。库外仅授权用户交给拾页的单个文件，原笔记库命令和正文链接不能借此访问其他文件。用户后续确认了各类链接的打开方式。本次采用逐文件确认，按来源和目标的完整路径与文件身份记住许可。保持最多两个笔记窗格及跨模块单一可写会话。
 - 登录自启仍在后台运行。剪贴板监听独立于主 WebView，历史只驻留在本次进程内。安装选项和应用内说明明确告知后台记录范围与清空时机。
-- 以[正式规格](../../specs/)和已有的[自启动](../../changes/add-launch-at-startup/specs/desktop-shell_delta.md)、[文本编辑](../../changes/add-text-editor-module/proposal.md)增量为共同基线。已复核交叉条款，合并范围见下方归档记录。实施进度见[任务清单](tasks.md)，构建、测试和待验范围见[验证记录](verification.md)。
+- 以[正式规格](../../specs/)和已有的[自启动](../2026-12-19-add-launch-at-startup/specs/desktop-shell_delta.md)、[文本编辑](../2026-12-19-add-text-editor-module/proposal.md)增量为共同基线。已复核交叉条款，合并范围见下方归档记录。实施进度见[任务清单](tasks.md)，构建、测试和待验范围见[验证记录](verification.md)。
 
 ## 成功标准
 
@@ -94,6 +94,6 @@
 
 本次仅归档 `improve-file-opening-clipboard-and-autostart`。已将 3 个新增要求和 10 个修改要求合入六份规格，涉及既有未归档增量的条款保留兼容场景。旧变更仍保留各自任务、验收结果及状态。
 
-- [文件夹整理](../../changes/add-folder-reordering-and-moves/proposal.md) 先于[单篇笔记整理](../../changes/add-note-reordering-and-moves/proposal.md) 合并。FILE-07～10 和 LINK-01 的整理行为仍由这两项管理。
-- [自启动](../../changes/add-launch-at-startup/proposal.md) 和[文本编辑](../../changes/add-text-editor-module/proposal.md) 后续合并时，保留本次 SHELL-03、05、06、FILE-11、LINK-02、TEXT-07 和 PERF-02 的新行为。重复手动启动与登录后台启动的区别已在 SHELL-01 说明，PERF-01 的文档数量按模块区分。
+- [文件夹整理](../2026-12-19-add-folder-reordering-and-moves/proposal.md) 先于[单篇笔记整理](../2026-12-19-add-note-reordering-and-moves/proposal.md) 合并。FILE-07～10 和 LINK-01 的整理行为仍由这两项管理。
+- [自启动](../2026-12-19-add-launch-at-startup/proposal.md) 和[文本编辑](../2026-12-19-add-text-editor-module/proposal.md) 后续合并时，保留本次 SHELL-03、05、06、FILE-11、LINK-02、TEXT-07 和 PERF-02 的新行为。重复手动启动与登录后台启动的区别已在 SHELL-01 说明，PERF-01 的文档数量按模块区分。
 - 保留新装默认勾选、后台记录、逐文件确认以及系统打开分流。后续合并仍须保留本次调整以外的自启动恢复、文本会话、性能验收和历史待测项。TEXT-01～06、08～09 与 PERF-06 继续由原变更跟踪。

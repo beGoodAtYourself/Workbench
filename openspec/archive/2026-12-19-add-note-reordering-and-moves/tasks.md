@@ -1,7 +1,7 @@
 # Implementation Tasks: 单篇 Markdown 笔记排序与移动
 
 **Change ID:** `add-note-reordering-and-moves`
-**Status:** Implementation Complete
+**Status:** Archived
 **Completed:** 2026-09-14
 
 - [x] 1. 扩展桌面及演示仓库的排序合并和移动，兼容旧记录并验证同类型锚点、安全路径、不覆盖、内容完整及失败恢复。
