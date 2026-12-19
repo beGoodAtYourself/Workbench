@@ -8,6 +8,8 @@ use std::{
     path::{Component, Path, PathBuf},
 };
 
+const NOTE_LIMIT: usize = 64 * 1024 * 1024;
+
 pub type Result<T> = std::result::Result<T, Fault>;
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Fault {
@@ -97,6 +99,18 @@ pub fn validate_name(name: &str) -> Result<()> {
     }
     Ok(())
 }
+
+/// 原始输入校验通过后，补全笔记后缀并复查最终名称的长度。
+pub(crate) fn complete_name(input: &str, folder: bool) -> Result<String> {
+    let name = if folder || input.to_lowercase().ends_with(".md") {
+        input.to_owned()
+    } else {
+        format!("{input}.md")
+    };
+    validate_name(&name)?;
+    Ok(name)
+}
+
 fn relative(path: &str) -> Result<PathBuf> {
     let path = path.replace('\\', "/");
     if path.starts_with('/') {
@@ -133,18 +147,40 @@ fn checked_file(path: &Path, identity: Option<&Identity>) -> Result<fs::File> {
     Ok(file)
 }
 
-fn checked_bytes(path: &Path, identity: Option<&Identity>) -> Result<Vec<u8>> {
+/// 额外读一个字节以识别超限，文件在读取期间增长也不能绕过限制。
+pub(crate) fn read_limited(
+    file: fs::File,
+    limit: usize,
+    on_overflow: impl FnOnce() -> Fault,
+) -> Result<Vec<u8>> {
     let mut bytes = Vec::new();
-    checked_file(path, identity)?
-        .take(64 * 1024 * 1024 + 1)
-        .read_to_end(&mut bytes)?;
-    if bytes.len() > 64 * 1024 * 1024 {
-        return Err(Fault::new(
-            "large-limit",
-            "笔记超过 64 MiB，请使用外部编辑器处理。",
-        ));
+    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
+    if bytes.len() > limit {
+        return Err(on_overflow());
     }
     Ok(bytes)
+}
+
+/// 在目标目录写入并同步临时文件。由调用方复查原件并选择是否允许覆盖。
+pub(crate) fn stage_bytes(
+    directory: &Path,
+    prefix: &str,
+    bytes: &[u8],
+) -> Result<tempfile::NamedTempFile> {
+    let mut temp = tempfile::Builder::new()
+        .prefix(prefix)
+        .tempfile_in(directory)?;
+    temp.write_all(bytes)?;
+    temp.as_file().sync_all()?;
+    Ok(temp)
+}
+
+fn note_too_large() -> Fault {
+    Fault::new("large-limit", "笔记超过 64 MiB，请使用外部编辑器处理。")
+}
+
+fn checked_bytes(path: &Path, identity: Option<&Identity>) -> Result<Vec<u8>> {
+    read_limited(checked_file(path, identity)?, NOTE_LIMIT, note_too_large)
 }
 
 pub fn recycle_note(full: &Path) -> Result<()> {
@@ -200,7 +236,9 @@ impl Workspace {
                     use std::os::windows::fs::OpenOptionsExt;
                     fs::OpenOptions::new()
                         .access_mode(0)
-                        .custom_flags(windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT)
+                        .custom_flags(
+                            windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT,
+                        )
                         .open(item.path())
                         .ok()
                         .and_then(|file| file_identity(&file).ok())
@@ -245,11 +283,8 @@ impl Workspace {
     ) -> Result<Note> {
         let full = self.note_path(path)?;
         let size = fs::metadata(&full)?.len();
-        if size > 64 * 1024 * 1024 {
-            return Err(Fault::new(
-                "large-limit",
-                "笔记超过 64 MiB，请使用外部编辑器处理。",
-            ));
+        if size > NOTE_LIMIT as u64 {
+            return Err(note_too_large());
         }
         if size > 2 * 1024 * 1024 && !allow_large {
             return Err(Fault::new(
@@ -306,11 +341,7 @@ impl Workspace {
         } else {
             output.push_str(text);
         }
-        let mut temp = tempfile::Builder::new()
-            .prefix(".shiye-")
-            .tempfile_in(full.parent().unwrap())?;
-        temp.write_all(output.as_bytes())?;
-        temp.as_file().sync_all()?;
+        let temp = stage_bytes(full.parent().unwrap(), ".shiye-", output.as_bytes())?;
         let next_identity = identity
             .map(|_| file_identity(temp.as_file()))
             .transpose()?;
@@ -325,12 +356,7 @@ impl Workspace {
     }
     pub fn create(&self, parent: &str, input: &str, folder: bool) -> Result<String> {
         validate_name(input)?;
-        let name = if folder || input.to_lowercase().ends_with(".md") {
-            input.into()
-        } else {
-            format!("{input}.md")
-        };
-        validate_name(&name)?;
+        let name = complete_name(input, folder)?;
         let dir = self.resolve(parent)?;
         if !dir.is_dir() {
             return Err(Fault::new("directory", "请选择文件夹。"));
@@ -354,12 +380,7 @@ impl Workspace {
         }
         validate_name(input)?;
         let source = self.resolve(path)?;
-        let name = if source.is_file() && !input.to_lowercase().ends_with(".md") {
-            format!("{input}.md")
-        } else {
-            input.into()
-        };
-        validate_name(&name)?;
+        let name = complete_name(input, !source.is_file())?;
         let target = source.parent().unwrap().join(name);
         if target.exists() && fs::canonicalize(&target)? != source {
             return Err(Fault::new("exists", "同名文件或文件夹已存在。"));
@@ -464,6 +485,26 @@ mod tests {
         let ws = Workspace::new(dir.path()).unwrap();
         (dir, ws)
     }
+    #[test]
+    fn read_limit_accepts_exact_size_and_uses_the_callers_error() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("data");
+        fs::write(&path, b"abc").unwrap();
+        let read = |limit| read_limited(fs::File::open(&path).unwrap(), limit, note_too_large);
+
+        assert_eq!(read(3).unwrap(), b"abc");
+        assert_eq!(read(2).unwrap_err().code, "large-limit");
+    }
+
+    #[test]
+    fn note_names_keep_existing_suffix_and_check_length_after_completion() {
+        assert_eq!(complete_name("a.MD", false).unwrap(), "a.MD");
+        assert_eq!(complete_name("a", true).unwrap(), "a");
+        assert_eq!(complete_name("a", false).unwrap(), "a.md");
+        let long = "a".repeat(238);
+        assert_eq!(complete_name(&long, false).unwrap_err().code, "name");
+    }
+
     #[test]
     fn create_reopen_and_collision() {
         let (_dir, ws) = setup();

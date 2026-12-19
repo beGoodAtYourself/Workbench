@@ -4,12 +4,10 @@ import {chromium,expect} from '@playwright/test';
 import {spawn,execFile} from 'node:child_process';
 import {promisify} from 'node:util';
 import {mkdir,readFile,writeFile,stat,rename,chmod,unlink,copyFile} from 'node:fs/promises';
-import {createServer} from 'node:net';
+import {workspace, loopbackPort} from './native-qa.mjs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
-const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const executable=path.resolve(workspace,process.argv.slice(2).find(value=>value.endsWith('.exe'))??'src-tauri/target/text-editor/release/shiye-text-qa.exe');
 if(!executable.startsWith(path.join(workspace,'src-tauri','target')+path.sep))throw new Error('QA executable must be inside the workspace target.');
 const binary=await readFile(executable);if(!binary.includes(Buffer.from('local.shiye.workbench.textqa')))throw new Error('An isolated textqa build is required.');
@@ -19,7 +17,7 @@ const reportPath=path.join(workspace,'docs','verification','raw','text-editor-na
 await mkdir(fixtures,{recursive:true});await mkdir(path.dirname(reportPath),{recursive:true});
 const runningExecutable=path.join(data,'app','shiye-text-qa.exe');await mkdir(path.dirname(runningExecutable),{recursive:true});await copyFile(executable,runningExecutable);
 await writeFile(path.join(data,'settings.json'),JSON.stringify({root:fixtures,shortcut:'Control+Alt+F9',floating:false,session:{module:'text',panes:[],expanded:[]}}));
-const listener=createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));
+const port = await loopbackPort();
 const env={...process.env,SHIYE_DATA_DIR:data,SHIYE_PROFILE:'1',SHIYE_TEXT_TEST_ROOT:fixtures,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port};
 const report={startedAt:new Date().toISOString(),executable,sha256:createHash('sha256').update(binary).digest('hex'),data,fixtures,port,scope:'Real release WebView2, synthetic files, QA-gated file selection; native dialogs verified separately. Real 60-second idle timer unless --skip-idle is recorded.',checks:[],pageErrors:[]};
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));

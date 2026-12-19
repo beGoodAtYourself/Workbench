@@ -3,12 +3,10 @@
 import {chromium,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {mkdir,readFile,writeFile,stat} from 'node:fs/promises';
-import {createServer} from 'node:net';
+import {workspace, loopbackPort, createInvoker} from './native-qa.mjs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
-const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const executable=path.resolve(workspace,process.argv[2]||'src-tauri/target/folder-moves/qa/shiye.exe');
 if(!executable.startsWith(path.join(workspace,'src-tauri','target')+path.sep))throw new Error('QA executable must be inside this workspace target directory.');
 const binary=await readFile(executable);
@@ -21,7 +19,7 @@ for(const name of ['A','B','C'])await mkdir(path.join(notes,name),{recursive:tru
 const content=Buffer.from('\uFEFF# 隐藏恢复\r\n\r\n排序和移动后的笔记应从新路径恢复。\r\n');
 await writeFile(path.join(notes,'A','doc.md'),content);
 await writeFile(path.join(data,'settings.json'),JSON.stringify({root:notes,shortcut:'Control+Alt+F9',floating:false,session:{module:'notes',expanded:['A'],panes:[{path:'A/doc.md',mode:'edit',cursor:0,scroll:0}]}}));
-const listener=createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));
+const port = await loopbackPort();
 const env={...process.env,SHIYE_DATA_DIR:data,WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port};
 delete env.SHIYE_PROFILE;
 const report={date:new Date().toISOString(),executable,sha256:sha256(binary),data,configuration:'Isolated folderqa application, fresh note fixture and real 60-second hidden idle timer. WebView2 CDP observes page closure; a second application launch wakes the existing host. No profile_unload call; no memory or wake-performance claim.',checks:[],fileSha256Before:sha256(content)};
@@ -38,10 +36,7 @@ async function connect(){
  }
  throw new Error('Unable to connect to the isolated WebView2.');
 }
-const invoke=async(command,args={})=>{
- const result=await page.evaluate(async([command,args])=>{try{return {ok:true,value:await window.__TAURI_INTERNALS__.invoke(command,args)};}catch(error){return {ok:false,error:{code:error?.code,message:error?.message||String(error)}};}},[command,args]);
- if(!result.ok)throw result.error;return result.value;
-};
+const invoke = createInvoker(() => page, {fallbackOnEmpty: true});
 async function arrange(fields){const order=await invoke('folder_order');return invoke('arrange_folder',{action:{root:order.root,revision:order.revision,...fields}});}
 function check(name){report.checks.push({name,pass:true});console.log(name);}
 try{

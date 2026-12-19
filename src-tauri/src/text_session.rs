@@ -1,18 +1,18 @@
 //! Host-owned grants and a bounded, atomic recovery journal. Only metadata is retained in memory.
 use crate::text_annotations::{self, Highlight};
 use crate::{
-    files::{version, Fault, Result},
+    files::{read_limited, stage_bytes, version, Fault, Result},
     text_files::{self, Encoding, Eol, Identity, TextFile, TextSave, FILE_LIMIT},
 };
 use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
     sync::atomic::{AtomicU64, Ordering},
 };
 
+const TAB_LIMIT: usize = 12;
 const META_LIMIT: usize = 128 * 1024;
 const BODY_LIMIT: u64 = 64 * 1024 * 1024;
 const DISK_LIMIT: u64 = 128 * 1024 * 1024;
@@ -200,19 +200,10 @@ fn bounded_read(path: &Path, limit: usize) -> Result<Vec<u8>> {
     if file.metadata()?.len() > limit as u64 {
         return Err(recovery_error("恢复记录超过安全上限，已保留原数据。"));
     }
-    let mut bytes = Vec::new();
-    file.take(limit as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > limit {
-        return Err(recovery_error("恢复记录读取期间超过上限。"));
-    }
-    Ok(bytes)
+    read_limited(file, limit, || recovery_error("恢复记录读取期间超过上限。"))
 }
 fn atomic_metadata(path: &Path, bytes: &[u8]) -> Result<()> {
-    let mut temp = tempfile::Builder::new()
-        .prefix(".text-meta-")
-        .tempfile_in(path.parent().unwrap())?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
+    let temp = stage_bytes(path.parent().unwrap(), ".text-meta-", bytes)?;
     temp.persist(path).map_err(|e| Fault::from(e.error))?;
     Ok(())
 }
@@ -222,7 +213,7 @@ fn manifest_hash(manifest: &Manifest) -> Result<String> {
 fn validate(snapshot: &TextSnapshot) -> Result<()> {
     let mut ids = HashSet::new();
     if snapshot.schema != 1
-        || snapshot.documents.len() > 12
+        || snapshot.documents.len() > TAB_LIMIT
         || (!snapshot.documents.is_empty() && snapshot.views.is_empty())
         || snapshot.views.len() > 2
         || (!snapshot.views.is_empty() && snapshot.active >= snapshot.views.len())
@@ -471,20 +462,29 @@ impl TextStore {
             idle_pending: false,
         })
     }
+
+    /// 同一路径和指向同一文件的硬链接共用一个标签。另存时排除来源标签。
+    fn text_owner(
+        &self,
+        path: &Path,
+        identity: Option<&Identity>,
+        exclude: Option<&str>,
+    ) -> Option<&String> {
+        let key = text_files::path_key(path);
+        self.active.keys().find(|id| {
+            Some(id.as_str()) != exclude
+                && self.grants.get(*id).is_some_and(|grant| {
+                    text_files::path_key(&grant.path) == key || Some(&grant.identity) == identity
+                })
+        })
+    }
+
     pub fn note_owner(&self, path: &Path) -> Result<Option<String>> {
         let canonical = text_files::ordinary_path(path, true)?;
         let identity = text_files::identity(&canonical)?;
-        Ok(self
-            .active
-            .keys()
-            .find(|id| {
-                self.grants.get(*id).is_some_and(|grant| {
-                    text_files::path_key(&grant.path) == text_files::path_key(&canonical)
-                        || grant.identity == identity
-                })
-            })
-            .cloned())
+        Ok(self.text_owner(&canonical, Some(&identity), None).cloned())
     }
+
     pub(crate) fn owning_note(&self, path: &Path, identity: &Identity) -> Option<String> {
         self.notes
             .iter()
@@ -592,6 +592,48 @@ impl TextStore {
         }
         Ok(())
     }
+
+    /// 当前标签的旧长度由新长度替换，其他标签仍按 UTF-16 代码单元计入总量。
+    fn check_text_quota(&self, id: &str, length: usize, message: &str) -> Result<()> {
+        let other: usize = self
+            .active
+            .iter()
+            .filter(|(key, _)| key.as_str() != id)
+            .map(|(_, length)| *length)
+            .sum();
+        if other + length > FILE_LIMIT {
+            return Err(Fault::new("text-quota", message));
+        }
+        Ok(())
+    }
+
+    fn record_active_file(&mut self, id: String, length: usize) {
+        self.active.insert(id, length);
+        self.session_changed = true;
+        self.confirmed = None;
+    }
+
+    fn active_grant(&self, id: &str, draft_message: &str) -> Result<&Grant> {
+        if !self.active.contains_key(id) {
+            return Err(Fault::new("authorization", "该文本会话未授权或已关闭。"));
+        }
+        self.grants
+            .get(id)
+            .ok_or_else(|| Fault::new("authorization", draft_message))
+    }
+
+    fn read_annotated(
+        &self,
+        id: &str,
+        path: &Path,
+        expected: &Identity,
+        encoding: Option<Encoding>,
+    ) -> Result<(TextFile, Identity)> {
+        let (file, identity) =
+            text_files::read_file_with_encoding(id, path, Some(expected), encoding)?;
+        Ok((text_annotations::attach(&self.root, file)?, identity))
+    }
+
     /// 仅接收宿主已授权的具体文件。
     pub fn open_selected(&mut self, path: &Path) -> Result<std::result::Result<TextFile, String>> {
         self.open_selected_with_encoding(path, None)
@@ -612,27 +654,12 @@ impl TextStore {
     ) -> Result<std::result::Result<TextFile, String>> {
         self.writable()?;
         let path = text_files::ordinary_path(path, true)?;
-        let identity = text_files::identity(&path)?;
-        if expected.is_some_and(|id| *id != identity) {
-            return Err(Fault::new(
-                "authorization",
-                "链接目标已被替换，请重新确认。",
-            ));
-        }
+        let identity = text_files::checked_link_identity(&path, expected)?;
         if let Some(note) = self.owning_note(&path, &identity) {
             return Ok(Err(note));
         }
-        let duplicate = self
-            .active
-            .keys()
-            .find(|id| {
-                self.grants.get(*id).is_some_and(|g| {
-                    g.identity == identity
-                        || text_files::path_key(&g.path) == text_files::path_key(&path)
-                })
-            })
-            .cloned();
-        if duplicate.is_none() && self.active.len() >= 12 {
+        let duplicate = self.text_owner(&path, Some(&identity), None).cloned();
+        if duplicate.is_none() && self.active.len() >= TAB_LIMIT {
             return Err(Fault::new(
                 "text-tabs",
                 "文本标签已达 12 个，请先关闭一个标签。",
@@ -645,34 +672,18 @@ impl TextStore {
         // its label/authority; it must not silently migrate a dirty tab's path.
         if let Some(existing) = duplicate.as_ref().and_then(|id| self.grants.get(id)) {
             if existing.identity == identity {
-                return Ok(Ok(text_annotations::attach(
-                    &self.root,
-                    text_files::read_file_with_encoding(
-                        &id,
-                        &existing.path,
-                        Some(&identity),
-                        existing.encoding,
-                    )?
-                    .0,
-                )?));
+                let (file, _) =
+                    self.read_annotated(&id, &existing.path, &identity, existing.encoding)?;
+                return Ok(Ok(file));
             }
         }
-        let (file, identity) =
-            text_files::read_file_with_encoding(&id, &path, Some(&identity), encoding)?;
-        let file = text_annotations::attach(&self.root, file)?;
+        let (file, identity) = self.read_annotated(&id, &path, &identity, encoding)?;
         let length = file.text.encode_utf16().count();
-        let other: usize = self
-            .active
-            .iter()
-            .filter(|(key, _)| **key != id)
-            .map(|(_, length)| *length)
-            .sum();
-        if other + length > FILE_LIMIT {
-            return Err(Fault::new(
-                "text-quota",
-                "全部文本正文超过 16 Mi UTF-16 代码单元，未打开此文件。",
-            ));
-        }
+        self.check_text_quota(
+            &id,
+            length,
+            "全部文本正文超过 16 Mi UTF-16 代码单元，未打开此文件。",
+        )?;
         let previous = self.grants.insert(
             id.clone(),
             Grant {
@@ -690,71 +701,28 @@ impl TextStore {
             }
             return Err(error);
         }
-        self.active.insert(id, length);
-        self.session_changed = true;
-        self.confirmed = None;
+        self.record_active_file(id, length);
         Ok(Ok(file))
     }
+
     pub fn read(&self, id: &str) -> Result<TextFile> {
-        if !self.active.contains_key(id) {
-            return Err(Fault::new("authorization", "该文本会话未授权或已关闭。"));
-        }
-        let grant = self
-            .grants
-            .get(id)
-            .ok_or_else(|| Fault::new("authorization", "未命名草稿只能从本机恢复读取。"))?;
-        text_annotations::attach(
-            &self.root,
-            text_files::read_file_with_encoding(
-                id,
-                &grant.path,
-                Some(&grant.identity),
-                grant.encoding,
-            )?
-            .0,
-        )
+        let grant = self.active_grant(id, "未命名草稿只能从本机恢复读取。")?;
+        let (file, _) = self.read_annotated(id, &grant.path, &grant.identity, grant.encoding)?;
+        Ok(file)
     }
+
     pub fn reopen(&mut self, id: &str, encoding: Encoding) -> Result<TextFile> {
         self.writable()?;
-        if !self.active.contains_key(id) {
-            return Err(Fault::new("authorization", "该文本会话未授权或已关闭。"));
-        }
-        let old = self
-            .grants
-            .get(id)
-            .cloned()
-            .ok_or_else(|| Fault::new("authorization", "未命名文本不能从磁盘重载。"))?;
-        let file = text_files::read_file_with_encoding(
-            id,
-            &old.path,
-            Some(&old.identity),
-            Some(encoding),
-        )?
-        .0;
-        let file = text_annotations::attach(&self.root, file)?;
+        let old = self.active_grant(id, "未命名文本不能从磁盘重载。")?.clone();
+        let (file, _) = self.read_annotated(id, &old.path, &old.identity, Some(encoding))?;
         let length = file.text.encode_utf16().count();
-        if self
-            .active
-            .iter()
-            .filter(|(key, _)| key.as_str() != id)
-            .map(|(_, n)| *n)
-            .sum::<usize>()
-            + length
-            > FILE_LIMIT
-        {
-            return Err(Fault::new(
-                "text-quota",
-                "重载后的全部文本正文超过上限，当前内容已保留。",
-            ));
-        }
+        self.check_text_quota(id, length, "重载后的全部文本正文超过上限，当前内容已保留。")?;
         self.grants.get_mut(id).unwrap().encoding = Some(encoding);
         if let Err(error) = self.persist_grants() {
             self.grants.insert(id.to_owned(), old);
             return Err(error);
         }
-        self.active.insert(id.to_owned(), length);
-        self.session_changed = true;
-        self.confirmed = None;
+        self.record_active_file(id.to_owned(), length);
         Ok(file)
     }
     pub fn probe(&self, id: &str, known_version: &str) -> Result<TextProbeResult> {
@@ -809,18 +777,11 @@ impl TextStore {
             // 字节不变时仍记住所选编码，避免 ASCII 内容重读后丢失输出偏好。
             return self.finish_save(value, &grant.path, grant.identity, &bytes);
         }
-        let other: usize = self
-            .active
-            .iter()
-            .filter(|(id, _)| **id != value.id)
-            .map(|(_, n)| *n)
-            .sum();
-        if other + value.text.encode_utf16().count() > FILE_LIMIT {
-            return Err(Fault::new(
-                "text-quota",
-                "全部文本正文超过 16 Mi UTF-16 代码单元。",
-            ));
-        }
+        self.check_text_quota(
+            &value.id,
+            value.text.encode_utf16().count(),
+            "全部文本正文超过 16 Mi UTF-16 代码单元。",
+        )?;
         let identity =
             text_files::atomic_write(&grant.path, &bytes, Some((&grant.identity, &value.version)))?;
         self.finish_save(value, &grant.path, identity, &bytes)
@@ -836,7 +797,7 @@ impl TextStore {
         if !text_files::valid_id(&value.id) {
             return Err(Fault::new("authorization", "文本会话标识无效。"));
         }
-        if !self.active.contains_key(&value.id) && self.active.len() >= 12 {
+        if !self.active.contains_key(&value.id) && self.active.len() >= TAB_LIMIT {
             return Err(Fault::new("text-tabs", "文本标签已达上限。"));
         }
         let path = text_files::ordinary_path(path, baseline.is_some())?;
@@ -848,32 +809,15 @@ impl TextStore {
                 ));
             }
         }
-        if self.active.keys().any(|id| {
-            *id != value.id
-                && self.grants.get(id).is_some_and(|g| {
-                    text_files::path_key(&g.path) == text_files::path_key(&path)
-                        || baseline
-                            .as_ref()
-                            .is_some_and(|(identity, _)| g.identity == *identity)
-                })
-        }) {
+        let target = baseline.as_ref().map(|(identity, _)| identity);
+        if self.text_owner(&path, target, Some(&value.id)).is_some() {
             return Err(Fault::new("text-owned", "另存目标已被另一文本标签占用。"));
         }
-        let length = value.text.encode_utf16().count();
-        if self
-            .active
-            .iter()
-            .filter(|(id, _)| **id != value.id)
-            .map(|(_, n)| *n)
-            .sum::<usize>()
-            + length
-            > FILE_LIMIT
-        {
-            return Err(Fault::new(
-                "text-quota",
-                "全部文本正文超过 16 Mi UTF-16 代码单元。",
-            ));
-        }
+        self.check_text_quota(
+            &value.id,
+            value.text.encode_utf16().count(),
+            "全部文本正文超过 16 Mi UTF-16 代码单元。",
+        )?;
         let bytes = text_files::encode(&value.text, value.encoding, value.eol)?;
         let identity = text_files::atomic_write(
             &path,
@@ -924,9 +868,7 @@ impl TextStore {
                 .map(|m| m.permissions().readonly())
                 .unwrap_or(false),
         };
-        self.active.insert(id, result.text.encode_utf16().count());
-        self.session_changed = true;
-        self.confirmed = None;
+        self.record_active_file(id, result.text.encode_utf16().count());
         Ok(result)
     }
     pub fn restore(&self) -> Result<TextSnapshot> {
@@ -974,15 +916,20 @@ impl TextStore {
         }
         Ok(snapshot)
     }
-    pub fn recover(&mut self, id: &str) -> Result<String> {
-        // The manifest is trusted even if one referenced body failed earlier.
-        // Permit a precise same-document revalidation without replacing any buffer.
-        self.metadata_readable()?;
+
+    fn committed_document(&self, id: &str) -> Option<&TextRecord> {
         self.manifest
             .snapshot
             .documents
             .iter()
             .find(|doc| doc.id == id)
+    }
+
+    pub fn recover(&mut self, id: &str) -> Result<String> {
+        // The manifest is trusted even if one referenced body failed earlier.
+        // Permit a precise same-document revalidation without replacing any buffer.
+        self.metadata_readable()?;
+        self.committed_document(id)
             .ok_or_else(|| recovery_error("未找到此文本草稿。"))?;
         match self.recover_blob(id) {
             Ok(text) => {
@@ -1051,11 +998,7 @@ impl TextStore {
                     // An already committed draft may outlive its authorization file.
                     // Its old label is display-only: it never enters the grant table.
                     let old = self
-                        .manifest
-                        .snapshot
-                        .documents
-                        .iter()
-                        .find(|old| old.id == doc.id)
+                        .committed_document(&doc.id)
                         .and_then(|old| old.path.as_ref())
                         .filter(|old| {
                             text_files::path_key(Path::new(old))
@@ -1094,11 +1037,7 @@ impl TextStore {
                 blob
             } else {
                 let old = self
-                    .manifest
-                    .snapshot
-                    .documents
-                    .iter()
-                    .find(|old| old.id == doc.id)
+                    .committed_document(&doc.id)
                     .ok_or_else(|| recovery_error("新建草稿必须提交完整正文。"))?;
                 if old.revision != doc.revision || old.length != doc.length {
                     return Err(recovery_error("草稿已修改，必须提交该版本完整正文。"));
@@ -1135,11 +1074,7 @@ impl TextStore {
         // The old committed generation remains intact on every failure before this point or the metadata switch.
         self.reserve(additional)?;
         for (name, bytes) in writes {
-            let mut temp = tempfile::Builder::new()
-                .prefix(".text-body-")
-                .tempfile_in(&self.root)?;
-            temp.write_all(&bytes)?;
-            temp.as_file().sync_all()?;
+            let temp = stage_bytes(&self.root, ".text-body-", &bytes)?;
             temp.persist_noclobber(self.root.join(name))
                 .map_err(|e| Fault::from(e.error))?;
         }
@@ -1600,6 +1535,43 @@ mod tests {
         assert_eq!(reloaded.read(&file.id).unwrap_err().code, "identity");
         assert_eq!(reloaded.recover(&file.id).unwrap(), "same");
     }
+    #[test]
+    fn text_quota_counts_utf16_once_per_tab_and_prevents_writes() {
+        let data = tempfile::tempdir().unwrap();
+        let files = tempfile::tempdir().unwrap();
+        let path = files.path().join("test.txt");
+        let copy = files.path().join("copy.txt");
+        fs::write(&path, "😀").unwrap();
+
+        let mut store = TextStore::load(data.path());
+        store.active.insert("other".into(), FILE_LIMIT - 1);
+        let error = store.open_selected(&path).unwrap_err();
+        assert_eq!(error.code, "text-quota");
+        assert_eq!(store.active.len(), 1);
+
+        store.active.insert("other".into(), FILE_LIMIT - 2);
+        let opened = store.open_selected(&path).unwrap().unwrap();
+        let file = store.reopen(&opened.id, Encoding::Utf8).unwrap();
+        assert_eq!(store.active[&file.id], 2);
+
+        let mut value = TextSave {
+            id: file.id,
+            text: "😀!".into(),
+            version: file.version,
+            encoding: Encoding::Utf8,
+            eol: Eol::Lf,
+        };
+        assert_eq!(store.save(value.clone()).unwrap_err().code, "text-quota");
+        let error = store.save_selected(value.clone(), &copy, None).unwrap_err();
+        assert_eq!(error.code, "text-quota");
+        assert!(!copy.exists());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "😀");
+
+        value.text = "ab".into();
+        store.save(value).unwrap();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "ab");
+    }
+
     #[test]
     fn explicit_encoding_survives_reload_save_and_recovery() {
         let dir = tempfile::tempdir().unwrap();

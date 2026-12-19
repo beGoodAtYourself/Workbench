@@ -24,6 +24,17 @@ function setup(){
 beforeEach(()=>vi.useFakeTimers());afterEach(()=>{vi.clearAllTimers();vi.useRealTimers();});
 
 describe('text tabs and views',()=>{
+ it('preserves the language defaults for opened files and extensionless names', async () => {
+  const {model} = setup();
+  const names = ['hello.TS', 'Widget.HPP', 'a.md', 'a.jsonc', 'a.mts', 'a.xsd', 'js', 'C:/work/js'];
+  const files = names.map((name, index) => ({...file(String(index)), name, path: name}));
+
+  await model.openFiles(async () => ({files, errors: [], notes: []}));
+
+  expect(model.documents.map(doc => doc.language)).toEqual([
+   'typescript', 'cpp', 'markdown', 'plain', 'plain', 'plain', 'javascript', 'plain'
+  ]);
+ });
  it('creates clean empty untitled documents and dirty prefilled documents using the default format',()=>{
   const {model}=setup();const empty=model.create(),filled=model.create('中文😀');
   expect(empty.dirty).toBe(false);expect(empty.encoding).toBe('utf8');expect(empty.eol).toBe('crlf');expect(filled.dirty).toBe(true);expect(filled.name).not.toBe(empty.name);expect(model.current()).toBe(filled);
@@ -230,6 +241,53 @@ describe('conditional original-file refresh',()=>{
   probe.mockResolvedValueOnce({kind:'unchanged',id:doc.id,version:doc.version,size:1,readonly:true});await model.refresh();
   expect(probe).toHaveBeenCalledWith(doc.id,'1');expect(read).not.toHaveBeenCalled();expect(doc.readonly).toBe(true);expect(doc.error).toBeNull();expect(doc.text).toBe('unsaved local input');expect(doc.revision).toBe(revision);expect(doc.dirty).toBe(true);
   probe.mockResolvedValueOnce({kind:'unchanged',id:doc.id,version:doc.version,size:1,readonly:false});await model.refresh();expect(doc.readonly).toBe(false);expect(doc.text).toBe('unsaved local input');
+ });
+ it.each(['reload', 'refresh'] as const)('adopts disk format and highlights together on %s', async action => {
+  const {model, files} = setup();
+  await model.open();
+  const doc = model.current()!;
+  const next: TextFile = {
+   ...file(doc.id, '新😀'),
+   version: '2',
+   encoding: 'utf16le',
+   eol: 'lf',
+   readonly: true,
+   highlights: [{from: 1, to: 3, color: 'blue'}]
+  };
+  files.set(doc.id, next);
+
+  await model[action]();
+
+  expect(doc).toMatchObject({
+   text: next.text,
+   length: 3,
+   version: next.version,
+   encoding: next.encoding,
+   eol: next.eol,
+   readonly: true,
+   highlights: next.highlights,
+   markRevision: 1,
+   revision: 1,
+   savedRevision: 1,
+   dirty: false,
+   error: null
+  });
+ });
+ it.each(['reload', 'refresh'] as const)('keeps newer highlights when %s finishes late', async action => {
+  const {model, read} = setup();
+  await model.open();
+  const doc = model.current()!;
+  const pending = deferred<TextFile>();
+  read.mockReturnValueOnce(pending.promise);
+
+  const loading = model[action]();
+  model.mark(doc, [{from: 0, to: 1, color: 'pink'}]);
+  pending.resolve({...file(doc.id, 'obsolete'), version: '2'});
+  await loading;
+
+  expect(doc.text).toBe('A');
+  expect(doc.version).toBe('1');
+  expect(doc.highlights).toEqual([{from: 0, to: 1, color: 'pink'}]);
  });
  it('consumes changed clean bodies but keeps dirty text and its original baseline on conflict',async()=>{
   const {model,probe}=setup();await model.open();const doc=model.current()!;

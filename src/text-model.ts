@@ -5,6 +5,16 @@ import type {Fault} from './types';
 import type {TextCommit,TextEncoding,TextEol,TextFile,TextOpenResult,TextRecord,TextRepository,TextSave,TextSnapshot} from './text-types';
 import {MAX_TEXT_LENGTH,MAX_TEXT_TABS} from './text-types';
 import {key} from './paths';
+import {initialTextLanguage} from './text-language';
+
+const initialView = {
+ cursor: 0,
+ anchor: 0,
+ scroll: 0,
+ tabSize: 4,
+ indentWithTabs: false,
+ wrap: false
+};
 
 type TextCloseChoice='save'|'discard'|'cancel';
 type TextClosePrompt=(doc:TextDocument)=>Promise<TextCloseChoice>;
@@ -12,11 +22,6 @@ type TextPreferences=Partial<Pick<TextRecord,'cursor'|'anchor'|'scroll'|'languag
 const fault=(code:string,message:string):Fault=>({code,message});
 const encodings=supportedTextEncodings;
 const eols=new Set(['lf','crlf','cr','mixed']);
-function language(path:string){
- const extension=path.toLowerCase().split('.').at(-1)??'';
- const languages:Record<string,string>={js:'javascript',mjs:'javascript',cjs:'javascript',ts:'typescript',jsx:'jsx',tsx:'tsx',py:'python',java:'java',c:'c',h:'c',cpp:'cpp',cc:'cpp',cxx:'cpp',hpp:'cpp',cs:'csharp',go:'go',rs:'rust',html:'html',htm:'html',css:'css',json:'json',sql:'sql',sh:'shell',bash:'shell',zsh:'shell',ps1:'powershell',yaml:'yaml',yml:'yaml',md:'markdown',markdown:'markdown',xml:'xml',svg:'xml'};
- return languages[extension]??'plain';
-}
 function identifier(){return globalThis.crypto?.randomUUID?.()??`text-${Date.now()}-${Math.random().toString(16).slice(2)}`;}
 
 export class TextDocument {
@@ -88,12 +93,49 @@ export class TextWorkbench {
  private enqueue<T>(action:()=>Promise<T>):Promise<T>{
   const result=this.persistenceTail.catch(()=>{}).then(action);this.persistenceTail=result;return result;
  }
- create(text=''){
-  this.editable();if(this.documents.length>=MAX_TEXT_TABS)throw fault('tabs','最多打开 12 个文本标签，请先关闭一个标签。');this.checkLength(text);
-  let number=1;while(this.documents.some(doc=>doc.name===`未命名 ${number}`))number++;
-  const doc=new TextDocument({id:identifier(),path:null,name:`未命名 ${number}`,text,length:text.length,version:'',encoding:'utf8',eol:'crlf',revision:text?1:0,savedRevision:0,cursor:0,anchor:0,scroll:0,language:'plain',tabSize:4,indentWithTabs:false,wrap:false});
-  this.documents.push(doc);if(!this.views.length)this.views=[doc.id];else this.views[this.active]=doc.id;this.changed(true);return doc;
+
+ private checkNewDocument(text: string, limited = false) {
+  if (limited || this.documents.length >= MAX_TEXT_TABS) {
+   throw fault('tabs', '最多打开 12 个文本标签，请先关闭一个标签。');
+  }
+  this.checkLength(text);
  }
+
+ private addDocument(doc: TextDocument) {
+  this.documents.push(doc);
+  if (this.views.length === 0) {
+   this.views = [doc.id];
+  } else {
+   this.views[this.active] = doc.id;
+  }
+  this.changed(true);
+  return doc;
+ }
+
+ create(text = '') {
+  this.editable();
+  this.checkNewDocument(text);
+  let number = 1;
+  while (this.documents.some(doc => doc.name === `未命名 ${number}`)) {
+   number++;
+  }
+  const doc = new TextDocument({
+   id: identifier(),
+   path: null,
+   name: `未命名 ${number}`,
+   text,
+   length: text.length,
+   version: '',
+   encoding: 'utf8',
+   eol: 'crlf',
+   revision: text ? 1 : 0,
+   savedRevision: 0,
+   ...initialView,
+   language: 'plain'
+  });
+  return this.addDocument(doc);
+ }
+
  edit(doc:TextDocument,text:string,format?:Pick<TextPreferences,'encoding'|'eol'>,highlights?:readonly TextHighlight[]){
   this.editable();if(!this.contains(doc)||!doc.loaded)return false;
   if(this.closingCommit.has(doc))throw fault('busy','此标签正在关闭，请稍后操作。');
@@ -101,17 +143,33 @@ export class TextWorkbench {
   if(doc.text===text&&doc.encoding===encoding&&doc.eol===eol)return false;
   if(!encodings.has(encoding)||!eols.has(eol))throw fault('format','不支持该文本输出格式。');this.checkLength(text,doc);
   const marks=highlights??(text===doc.text?doc.highlights:[]);this.checkHighlights(doc,marks,text.length);
-  if(!sameHighlights(doc.highlights,marks)){doc.highlights=marks.map(mark=>({...mark}));doc.markRevision++;}
+  this.updateHighlights(doc, marks);
   doc.text=text;doc.length=text.length;doc.encoding=encoding;doc.eol=eol;doc.revision++;this.changed(false);return true;
  }
  checkHighlights(doc:TextDocument,marks:readonly TextHighlight[],length=doc.length){
   if(!validHighlights(marks,length)||this.documents.reduce((sum,item)=>sum+(item===doc?marks.length:item.highlights.length),0)>MAX_SESSION_HIGHLIGHTS)throw fault('highlight-limit','标注数量超过限制（每份 256 处、全部 1024 处），请先清除部分标注。');
  }
- mark(doc:TextDocument,marks:readonly TextHighlight[]){
-  this.editable();if(!this.canEdit(doc))return;this.checkHighlights(doc,marks);
-  if(sameHighlights(doc.highlights,marks))return;
-  doc.highlights=marks.map(mark=>({...mark}));doc.markRevision++;this.changed(false);
+
+ private updateHighlights(doc: TextDocument, marks: readonly TextHighlight[]) {
+  if (sameHighlights(doc.highlights, marks)) {
+   return false;
+  }
+  doc.highlights = marks.map(mark => ({...mark}));
+  doc.markRevision++;
+  return true;
  }
+
+ mark(doc: TextDocument, marks: readonly TextHighlight[]) {
+  this.editable();
+  if (!this.canEdit(doc)) {
+   return;
+  }
+  this.checkHighlights(doc, marks);
+  if (this.updateHighlights(doc, marks)) {
+   this.changed(false);
+  }
+ }
+
  configure(doc:TextDocument,patch:TextPreferences){
   this.editable();if(!this.contains(doc))return;
   if(this.closingCommit.has(doc))throw fault('busy','此标签正在关闭，请稍后操作。');
@@ -159,9 +217,26 @@ export class TextWorkbench {
    const existing=this.documents.find(doc=>doc.id===file.id||doc.path!==null&&key(doc.path)===key(file.path));
    if(existing){if(existing.loaded)await this.refreshDocument(existing,epoch);await this.activate(existing.id);accepted.push(file);continue;}
    try{
-    if(limited||this.documents.length>=MAX_TEXT_TABS)throw fault('tabs','最多打开 12 个文本标签，请先关闭一个标签。');this.checkLength(file.text);
-    const doc=new TextDocument({id:file.id,path:file.path,name:file.name,text:file.text,length:file.text.length,version:file.version,encoding:file.encoding,eol:file.eol,revision:0,savedRevision:0,cursor:0,anchor:0,scroll:0,language:language(file.path),tabSize:4,indentWithTabs:false,wrap:false,readonly:file.readonly,highlights:file.highlights});
-    this.checkHighlights(doc,doc.highlights);this.documents.push(doc);if(!this.views.length)this.views=[doc.id];else this.views[this.active]=doc.id;this.changed(true);accepted.push(file);
+    this.checkNewDocument(file.text, limited);
+    const doc = new TextDocument({
+     id: file.id,
+     path: file.path,
+     name: file.name,
+     text: file.text,
+     length: file.text.length,
+     version: file.version,
+     encoding: file.encoding,
+     eol: file.eol,
+     revision: 0,
+     savedRevision: 0,
+     ...initialView,
+     language: initialTextLanguage(file.path),
+     readonly: file.readonly,
+     highlights: file.highlights
+    });
+    this.checkHighlights(doc, doc.highlights);
+    this.addDocument(doc);
+    accepted.push(file);
    }catch(error){errors.push(asFault(error));limited=true;try{await this.repo.close(file.id);}catch(closeError){errors.push(asFault(closeError));}}
   }
   for(const path of result.notes)if(!this.frozen&&epoch===this.epoch)await this.onNote(path);
@@ -228,16 +303,40 @@ export class TextWorkbench {
   this.editable();const doc=typeof value==='string'?this.documents.find(item=>item.id===value):value;
   if(!doc||!this.contains(doc))return true;if(this.closing.has(doc))return false;this.closing.add(doc);
   try{
-   const revision=doc.revision,markRevision=doc.markRevision;
-   if(doc.dirty){const choice=await ask(doc);if(this.frozen||!this.contains(doc)||(doc.revision!==revision||doc.markRevision!==markRevision)||choice==='cancel')return false;if(choice==='save'&&(!await this.save(doc)||doc.dirty))return false;}
-   const saving=this.saves.get(doc);if(saving)await saving;
-   if(this.frozen||(doc.revision!==revision||doc.markRevision!==markRevision))return false;
-   if(doc.highlights.length||doc.markRevision!==doc.recoveryMarkRevision)await this.checkpoint();
-   return await this.enqueue(async()=>{
-    if(this.frozen||!this.contains(doc)||(doc.revision!==revision||doc.markRevision!==markRevision))return false;
-    const next=this.views.filter(id=>id!==doc.id).length?undefined:this.documents.find(item=>item!==doc);
-    if(next)await this.ensureLoaded(next);
-    if(this.frozen||(doc.revision!==revision||doc.markRevision!==markRevision))return false;
+   const {revision, markRevision} = doc;
+   const modified = () => doc.revision !== revision || doc.markRevision !== markRevision;
+   const cancelled = () => this.frozen || !this.contains(doc) || modified();
+
+   if (doc.dirty) {
+    const choice = await ask(doc);
+    if (cancelled() || choice === 'cancel') {
+     return false;
+    }
+    if (choice === 'save' && (!await this.save(doc) || doc.dirty)) {
+     return false;
+    }
+   }
+   const saving = this.saves.get(doc);
+   if (saving) {
+    await saving;
+   }
+   if (this.frozen || modified()) {
+    return false;
+   }
+   if (doc.highlights.length || doc.markRevision !== doc.recoveryMarkRevision) {
+    await this.checkpoint();
+   }
+   return await this.enqueue(async () => {
+    if (cancelled()) {
+     return false;
+    }
+    const next = this.views.filter(id => id !== doc.id).length ? undefined : this.documents.find(item => item !== doc);
+    if (next) {
+     await this.ensureLoaded(next);
+    }
+    if (this.frozen || modified()) {
+     return false;
+    }
     this.closingCommit.add(doc);
     try{
      await this.invalidationTail;await this.repo.close(doc.id);
@@ -249,32 +348,104 @@ export class TextWorkbench {
   }catch(error){if(this.contains(doc)){doc.error=asFault(error);this.onChange(false);}throw error;}finally{this.closing.delete(doc);}
  }
  async closeOthers(id:string,ask=this.askClose){for(const doc of [...this.documents])if(doc.id!==id&&!await this.close(doc,ask))return false;return true;}
- async reload(doc=this.current(),encoding?:TextEncoding){
-  this.editable();if(!doc||!doc.path||!this.contains(doc))return;const epoch=this.epoch,revision=doc.revision,version=doc.version,markRevision=doc.markRevision;
-  if(doc.markRevision!==doc.recoveryMarkRevision)await this.checkpoint();
-  if(this.frozen||epoch!==this.epoch||!this.contains(doc)||doc.revision!==revision||doc.version!==version||doc.markRevision!==markRevision)return;
-  const file=await (encoding?this.repo.read(doc.id,encoding):this.repo.read(doc.id));if(this.frozen||epoch!==this.epoch||!this.contains(doc)||doc.revision!==revision||doc.version!==version||doc.markRevision!==markRevision)return;
-  this.checkLength(file.text,doc);this.checkHighlights(doc,file.highlights??[],file.text.length);doc.highlights=file.highlights??[];doc.markRevision++;doc.text=file.text;doc.length=file.text.length;doc.loaded=true;doc.version=file.version;doc.encoding=file.encoding;doc.eol=file.eol;doc.readonly=file.readonly;doc.revision++;doc.savedRevision=doc.revision;doc.error=null;this.changed(true);
+
+ private fileReadGuard(doc: TextDocument, epoch: number, action: 'reload' | 'refresh') {
+  const {revision, version, markRevision} = doc;
+
+  // 主动重载允许覆盖当前草稿。后台刷新还要避开正在保存的文件。
+  return () => !this.frozen &&
+   epoch === this.epoch &&
+   this.contains(doc) &&
+   (action === 'reload' || !doc.saving) &&
+   doc.revision === revision &&
+   doc.version === version &&
+   doc.markRevision === markRevision;
  }
+
+ private applyDiskFile(doc: TextDocument, file: TextFile) {
+  this.checkLength(file.text, doc);
+  const marks = file.highlights ?? [];
+  this.checkHighlights(doc, marks, file.text.length);
+
+  doc.highlights = marks;
+  doc.markRevision++;
+  doc.text = file.text;
+  doc.length = file.text.length;
+  doc.loaded = true;
+  doc.version = file.version;
+  doc.encoding = file.encoding;
+  doc.eol = file.eol;
+  doc.readonly = file.readonly;
+  doc.revision++;
+  doc.savedRevision = doc.revision;
+  doc.error = null;
+  this.changed(true);
+ }
+
+ async reload(doc = this.current(), encoding?: TextEncoding) {
+  this.editable();
+  if (!doc || !doc.path || !this.contains(doc)) {
+   return;
+  }
+  const current = this.fileReadGuard(doc, this.epoch, 'reload');
+  if (doc.markRevision !== doc.recoveryMarkRevision) {
+   await this.checkpoint();
+  }
+  if (!current()) {
+   return;
+  }
+  const file = await (encoding ? this.repo.read(doc.id, encoding) : this.repo.read(doc.id));
+  if (current()) {
+   this.applyDiskFile(doc, file);
+  }
+ }
+
  async refresh(){
   if(this.frozen||this.restoreBlocked)return;const epoch=this.epoch;
   for(const doc of [...this.documents]){
    if(this.frozen||epoch!==this.epoch)return;await this.refreshDocument(doc,epoch);
   }
  }
- private async refreshDocument(doc:TextDocument,epoch:number){
-  if(!doc.path||doc.saving||!doc.loaded)return;
-  const revision=doc.revision,version=doc.version,markRevision=doc.markRevision,current=()=>!this.frozen&&epoch===this.epoch&&this.contains(doc)&&!doc.saving&&doc.revision===revision&&doc.version===version&&doc.markRevision===markRevision;
-  try{
-   const result=await this.repo.probe(doc.id,version);if(!current())return;
-   if(result.kind==='changed'){const file=result.file;if(doc.dirty){doc.readonly=file.readonly;doc.error=fault('conflict','磁盘文件已修改，本地内容已保留。请另存或确认重载。');this.changed(false);}
-   else{this.checkLength(file.text,doc);this.checkHighlights(doc,file.highlights??[],file.text.length);doc.highlights=file.highlights??[];doc.markRevision++;doc.text=file.text;doc.length=file.text.length;doc.version=file.version;doc.encoding=file.encoding;doc.eol=file.eol;doc.readonly=file.readonly;doc.revision++;doc.savedRevision=doc.revision;doc.error=null;this.changed(true);}}
-   else{
-    const clear=doc.error&&['identity','authorization','unauthorized','missing','permission'].includes(doc.error.code)&&(doc.error.code!=='permission'||!result.readonly);
-    if(doc.readonly!==result.readonly||clear){doc.readonly=result.readonly;if(clear)doc.error=null;this.changed(false);}
+
+ private async refreshDocument(doc: TextDocument, epoch: number) {
+  if (!doc.path || doc.saving || !doc.loaded) {
+   return;
+  }
+  const current = this.fileReadGuard(doc, epoch, 'refresh');
+  try {
+   const result = await this.repo.probe(doc.id, doc.version);
+   if (!current()) {
+    return;
    }
-  }catch(error){if(current()){doc.error=asFault(error);this.changed(false);}}
+   if (result.kind === 'changed') {
+    if (doc.dirty) {
+     doc.readonly = result.file.readonly;
+     doc.error = fault('conflict', '磁盘文件已修改，本地内容已保留。请另存或确认重载。');
+     this.changed(false);
+    } else {
+     this.applyDiskFile(doc, result.file);
+    }
+    return;
+   }
+
+   const clear = doc.error &&
+    ['identity', 'authorization', 'unauthorized', 'missing', 'permission'].includes(doc.error.code) &&
+    (doc.error.code !== 'permission' || !result.readonly);
+   if (doc.readonly !== result.readonly || clear) {
+    doc.readonly = result.readonly;
+    if (clear) {
+     doc.error = null;
+    }
+    this.changed(false);
+   }
+  } catch (error) {
+   if (current()) {
+    doc.error = asFault(error);
+    this.changed(false);
+   }
+  }
  }
+
  snapshot():TextSnapshot{return {schema:1,generation:this.generation,documents:this.documents.map(doc=>doc.record()),views:[...this.views],active:this.active};}
  private acknowledgeBody(doc:TextDocument){this.acknowledgedBodies.set(doc,{id:doc.id,revision:doc.revision,length:doc.loaded?doc.text.length:doc.length});}
  private checkpointSnapshot():TextSnapshot{

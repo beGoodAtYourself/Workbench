@@ -1,20 +1,21 @@
 import './style.css';
 import {ClipboardPanel} from './clipboard';
 import {missingDialog} from './external-notes';
-import {externalNote, fileLink} from './paths';
 import {diskLocation} from './note-tree';
-import type {Note, NoteReference, Fault} from './types';
 import {repository,pickDirectory,subscribe,desktop} from './bridge';
 import {Workbench,Document} from './model';
-import {asFault,type Settings,type Entry,type FolderOrder} from './types';
+import {asFault, type Entry, type Fault, type FolderOrder, type Note, type NoteReference, type Settings} from './types';
 import {ancestors, applyFolderOrder, groupLabel, itemOf, treeParent, virtual} from './folder-tree';
 import {treeDrag,chooseFolderDestination,type FolderIntent} from './folder-interactions';
-import {basename,parent,key,resolveLink,slug} from './paths';
+import {basename, externalNote, fileLink, key, parent, resolveLink, slug} from './paths';
 import {preview,escape} from './markdown';
 import {openSettings} from './autostart-settings';
 import {TextWorkbench} from './text-model';
 import {textRepository} from './text-bridge';
 import type {TextOpenResult} from './text-types';
+
+const TREE_ROW_HEIGHT = 34;
+const MAX_EXPANDED_FOLDERS = 300;
 
 const shapes:Record<string,string>={
  note:'M6 3h8l4 4v14H6z M14 3v5h4 M9 12h6 M9 16h6',
@@ -62,7 +63,7 @@ async function main(){
  const model=new Workbench(repo,async message=>(await ask('打开较大的笔记',message,undefined,'继续加载'))!==null);
  let module:'notes'|'text'|'clipboard'=settings.session.module==='clipboard'?'clipboard':settings.session.module==='text'?'text':'notes';
  let selected:Entry|null=null;
- let expanded=new Set(settings.session.expanded.slice(0,300));
+ const expanded = new Set(settings.session.expanded.slice(0, MAX_EXPANDED_FOLDERS));
  const directories=new Map<string,Entry[]>();
  let rows:Array<Entry&{depth:number}>=[];
  let paneDisposers:Array<()=>void>=[];
@@ -77,9 +78,14 @@ async function main(){
  function orderFor(path:string){if(indexedParents!==folderOrder.parents){indexedParents=folderOrder.parents;orderIndex=new Map(Object.entries(indexedParents).map(([path,order])=>[key(path),order]));}return orderIndex.get(key(path));}
  let drag:ReturnType<typeof treeDrag>|undefined;
  let operationTail:Promise<unknown>=Promise.resolve(),snapshotWarning='';
- const locations = new Map(
-  [...settings.references ?? [], ...settings.sessionNotes ?? []].map(item => [item.path, item.location])
- );
+ const locations = new Map<string, string>();
+ function rememberLocations(references?: readonly NoteReference[] | null) {
+  for (const item of references ?? []) {
+   locations.set(item.path, item.location);
+  }
+ }
+ rememberLocations(settings.references);
+ rememberLocations(settings.sessionNotes);
  const reporting = new Set<string>();
  let missingTail = Promise.resolve();
 
@@ -142,7 +148,16 @@ async function main(){
   }
  }
  textModel.onNote=path=>task(()=>selectNote(path));
- async function saveSession(){const value={module,panes:model.records(),expanded:[...expanded].slice(0,300)};const write=snapshotTail.catch(()=>{}).then(()=>repo.snapshot(value));snapshotTail=write;await write;}
+ async function saveSession() {
+  const value = {
+   module,
+   panes: model.records(),
+   expanded: [...expanded].slice(0, MAX_EXPANDED_FOLDERS)
+  };
+  const write = snapshotTail.catch(() => {}).then(() => repo.snapshot(value));
+  snapshotTail = write;
+  await write;
+ }
  function disposePanes(){renderEpoch++;paneDisposers.forEach(dispose=>dispose());paneDisposers=[];editors.clear();}
  root.innerHTML='<header class="app-header"><div class="brand"><span class="brand-symbol">'+icon('note')+'</span><strong>拾页</strong><span class="brand-caption">个人工作台</span></div><nav class="navigation" aria-label="工作台模块"><button id="nav-notes">'+icon('note')+'笔记管理</button><button id="nav-text">'+icon('edit')+'文本编辑</button><button id="nav-clipboard">'+icon('clip')+'剪贴板</button></nav><div class="header-tools"><span class="local-badge"><i></i>'+(desktop?'只在本地':'浏览器预览 · 示例数据')+'</span>'+button('settings','设置','settings')+button('hide','隐藏工作台','hide')+'</div></header><div class="app-body"><aside class="sidebar"><div class="workspace-heading"><span class="eyebrow">我的空间</span>'+button('choose-root','选择笔记文件夹','folder')+'</div><button id="workspace-name" class="workspace-name"></button><div class="tree-toolbar">'+button('new-note','新建笔记','plus','primary text-button')+button('new-folder','新建文件夹','folder')+button('refresh','刷新文件列表','refresh')+button('more','更多文件操作','more')+'</div>'+button('import-markdown','添加笔记','import','secondary text-button import-markdown')+'<div class="section-label"><span>文件夹与笔记</span><span id="entry-count"></span></div><div id="tree" role="tree" aria-label="笔记文件树" tabindex="0"><div id="tree-space"></div></div><footer class="sidebar-footer"><span class="status-dot"></span><span id="root-status">选择本地文件夹</span></footer></aside><main class="main-area"><div id="workspace-bar"><span>'+icon('folder')+'<span id="breadcrumb">我的笔记</span></span><span class="reading-hint">'+icon('split')+'最多双分屏</span></div><div id="panes"></div><section id="clipboard" hidden></section><section id="text-workspace" hidden></section></main></div><footer class="app-footer"><span id="footer-message">把值得留下的事情，写在这里。</span><span><kbd>Ctrl</kbd> + <kbd>Alt</kbd> + <kbd>Space</kbd> <span class="muted">随时调出</span></span></footer>';
  const tree=document.getElementById('tree')!;
@@ -180,11 +195,16 @@ async function main(){
   document.getElementById('text-workspace')!.hidden=module!=='text';
   document.querySelector('.app-footer>span:last-child')!.innerHTML=settings.shortcut.split('+').map(part=>'<kbd>'+escape(part.replace('Control','Ctrl'))+'</kbd>').join(' + ')+' <span class="muted">随时调出</span>';
  }
+
+ function orderedEntries(path: string) {
+  return applyFolderOrder(directories.get(path) ?? [], orderFor(path));
+ }
+
  function flatten(){
   rows = [];
   const identities = new Set<string>();
   function visit(path: string, depth: number) {
-   for (const entry of applyFolderOrder(directories.get(path) ?? [], orderFor(path))) {
+   for (const entry of orderedEntries(path)) {
     if (entry.fileKey) {
      if (identities.has(entry.fileKey)) {
       continue;
@@ -204,9 +224,11 @@ async function main(){
   const rootSelected = !selected;
   const workspaceName = document.getElementById('workspace-name')!;
   workspaceName.classList.toggle('active',rootSelected);workspaceName.setAttribute('aria-pressed',String(rootSelected));
-  const space=document.getElementById('tree-space')!;space.style.height=Math.max(rows.length*34,64)+'px';
+  const space = document.getElementById('tree-space')!;
+  space.style.height = Math.max(rows.length * TREE_ROW_HEIGHT, 64) + 'px';
   if(!rows.length){space.innerHTML='<p class="tree-empty">文件夹还是空的<br>新建一篇笔记，开始记录。</p>';return;}
-  const start=Math.max(0,Math.floor(tree.scrollTop/34)-6),end=Math.min(rows.length,start+Math.ceil(tree.clientHeight/34)+14);
+  const start = Math.max(0, Math.floor(tree.scrollTop / TREE_ROW_HEIGHT) - 6);
+  const end = Math.min(rows.length, start + Math.ceil(tree.clientHeight / TREE_ROW_HEIGHT) + 14);
   space.innerHTML = rows.slice(start, end).map((entry, i) => {
    const active = selected !== null && key(selected.path) === key(entry.path);
    const folder = entry.kind === 'folder';
@@ -218,7 +240,7 @@ async function main(){
     (folder ? ' aria-expanded="' + expanded.has(entry.path) + '"' : '') +
     ' aria-level="' + (entry.depth + 1) + '" data-path="' + escape(display) +
     '" data-node="' + escape(entry.id ?? entry.path) + '" data-row="' + (start + i) +
-    '" tabindex="-1" draggable="false" style="top:' + ((start + i) * 34) +
+    '" tabindex="-1" draggable="false" style="top:' + ((start + i) * TREE_ROW_HEIGHT) +
     'px;padding-left:' + (12 + entry.depth * 16) + 'px" title="' + escape(entry.location ?? display) +
     '"><span class="tree-chevron ' + (expanded.has(entry.path) ? 'expanded' : '') + '">' +
     (folder ? icon('chevron') : '') + '</span><span class="tree-file-icon ' + entry.kind + '">' +
@@ -245,14 +267,89 @@ async function main(){
  new ResizeObserver(renderTree).observe(tree);
  function rowAt(target:EventTarget|null){const row=(target as Element|null)?.closest<HTMLElement>('[data-row]');return row?rows[Number(row.dataset.row)]:undefined;}
  function selectRoot(){selected=null;document.querySelector('.context-menu')?.remove();renderTree();}
- tree.addEventListener('click',event=>{const entry=rowAt(event.target);if(!entry){selectRoot();return;}selected=entry;renderTree();task(async()=>{
-  if(entry.kind==='folder'){
-   if(expanded.has(entry.path)){expanded.delete(entry.path);for(const p of [...directories.keys()])if(p === entry.path || ancestors(folderOrder, p).includes(entry.path))directories.delete(p);for(const p of [...expanded])if(p === entry.path || ancestors(folderOrder, p).includes(entry.path))expanded.delete(p);}
-   else{if(expanded.size>=300){notify('已展开较多文件夹，请先折叠部分目录。');return;}const epoch=treeEpoch,entries=await repo.list(entry.path);if(epoch!==treeEpoch||root.inert)return;const order=await repo.folderOrder();if(epoch!==treeEpoch||root.inert)return;folderOrder=order;showFolderWarning();expanded.add(entry.path);directories.set(entry.path,entries);}flatten();checkpoint();
-  }else{await selectNote(entry.path);}
- });});
+
+ function centerTreeRow(index: number) {
+  if (index >= 0) {
+   tree.scrollTop = Math.max(0, index * TREE_ROW_HEIGHT - tree.clientHeight / 2);
+  }
+  renderTree();
+ }
+
+ function expandAncestors(path: string): string | undefined {
+  for (const parent of ancestors(folderOrder, path)) {
+   if (!expanded.has(parent) && expanded.size >= MAX_EXPANDED_FOLDERS) {
+    return parent;
+   }
+   expanded.add(parent);
+  }
+ }
+
+ async function expandFolder(path: string, validDrag?: () => boolean) {
+  if (expanded.size >= MAX_EXPANDED_FOLDERS) {
+   if (!validDrag) {
+    notify('已展开较多文件夹，请先折叠部分目录。');
+   }
+   return;
+  }
+
+  const epoch = treeEpoch;
+  const current = validDrag
+   ? () => validDrag() && epoch === treeEpoch
+   : () => epoch === treeEpoch && !root.inert;
+  const entries = await repo.list(path);
+  if (!current()) {
+   return;
+  }
+  const order = await repo.folderOrder();
+  if (!current()) {
+   return;
+  }
+
+  folderOrder = order;
+  showFolderWarning();
+  expanded.add(path);
+  directories.set(path, entries);
+  flatten();
+  checkpoint();
+ }
+
+ function collapseFolder(path: string) {
+  const inBranch = (id: string) => id === path || ancestors(folderOrder, id).includes(path);
+  expanded.delete(path);
+  for (const id of [...directories.keys()]) {
+   if (inBranch(id)) {
+    directories.delete(id);
+   }
+  }
+  for (const id of [...expanded]) {
+   if (inBranch(id)) {
+    expanded.delete(id);
+   }
+  }
+  flatten();
+  checkpoint();
+ }
+
+ tree.addEventListener('click', event => {
+  const entry = rowAt(event.target);
+  if (!entry) {
+   selectRoot();
+   return;
+  }
+  selected = entry;
+  renderTree();
+  task(async () => {
+   if (entry.kind === 'note') {
+    await selectNote(entry.path);
+   } else if (expanded.has(entry.path)) {
+    collapseFolder(entry.path);
+   } else {
+    await expandFolder(entry.path);
+   }
+  });
+ });
  drag=treeDrag({tree,layout:()=>folderOrder,workspace:document.getElementById('workspace-name')!,entryAt:rowAt,root:()=>settings.root,busy:()=>root.inert||hidden,render:renderTree,expanded:path=>expanded.has(path),
-  expand:async(path,valid)=>{if(expanded.size>=300)return;const epoch=treeEpoch,entries=await repo.list(path);if(!valid()||epoch!==treeEpoch)return;const order=await repo.folderOrder();if(!valid()||epoch!==treeEpoch)return;folderOrder=order;showFolderWarning();expanded.add(path);directories.set(path,entries);flatten();checkpoint();},
+  expand: expandFolder,
   drop:intent=>task(()=>arrangeFolder(intent)),notify,
   note: (path, x, y) => {
    const target = document.elementFromPoint(x, y);
@@ -274,7 +371,22 @@ async function main(){
  tree.addEventListener('contextmenu',event=>{event.preventDefault();selected=rowAt(event.target)??null;renderTree();showMenu(event.clientX,event.clientY);});
  tree.addEventListener('keydown',event=>{
   if(event.key==='F2'){event.preventDefault();task(rename);}if(event.key==='Delete'){event.preventDefault();task(recycle);}
-  if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){event.preventDefault();let index=rows.findIndex(entry=>selected&&key(entry.path)===key(selected.path));index=event.key==='Home'?0:event.key==='End'?rows.length-1:Math.max(0,Math.min(rows.length-1,index+(event.key==='ArrowDown'?1:-1)));if(rows[index]){selected=rows[index];tree.scrollTop=Math.max(0,index*34-tree.clientHeight/2);renderTree();}}
+  if (['ArrowDown', 'ArrowUp', 'Home', 'End'].includes(event.key)) {
+   event.preventDefault();
+   let index = rows.findIndex(entry => selected && key(entry.path) === key(selected.path));
+   if (event.key === 'Home') {
+    index = 0;
+   } else if (event.key === 'End') {
+    index = rows.length - 1;
+   } else {
+    const step = event.key === 'ArrowDown' ? 1 : -1;
+    index = Math.max(0, Math.min(rows.length - 1, index + step));
+   }
+   if (rows[index]) {
+    selected = rows[index];
+    centerTreeRow(index);
+   }
+  }
   if(event.key==='Enter'||event.key===' '){event.preventDefault();tree.querySelector<HTMLElement>('.tree-row.active')?.click();}
   if(event.key==='ContextMenu'||(event.shiftKey&&event.key==='F10')){event.preventDefault();const rect=tree.querySelector('.tree-row.active')?.getBoundingClientRect()||tree.getBoundingClientRect();showMenu(rect.left+15,rect.top+15);}
  });
@@ -499,13 +611,10 @@ async function main(){
    let limited = false;
    if (source) {
     selected = source;
-    for (const path of ancestors(folderOrder, source.path)) {
-     if (!expanded.has(path) && expanded.size >= 300) {
-      selected = rows.find(entry => entry.path === path) ?? null;
-      limited = true;
-      break;
-     }
-     expanded.add(path);
+    const blocked = expandAncestors(source.path);
+    if (blocked !== undefined) {
+     selected = rows.find(entry => entry.path === blocked) ?? null;
+     limited = true;
     }
    }
    await refreshTree();
@@ -517,11 +626,7 @@ async function main(){
     snapshotWarning = '恢复记录未保存：' + asFault(error).message;
    }
    showFolderWarning();
-   const index = rows.findIndex(entry => entry.path === selected?.path);
-   if (index >= 0) {
-    tree.scrollTop = Math.max(0, index * 34 - tree.clientHeight / 2);
-   }
-   renderTree();
+   centerTreeRow(rows.findIndex(entry => entry.path === selected?.path));
    if (limited) {
     notify('已定位可见的目标父目录，展开已达 300 个上限。');
    } else if (result.moved) {
@@ -580,9 +685,7 @@ async function main(){
    }
    settings = next;
    locations.clear();
-   for (const item of settings.references ?? []) {
-    locations.set(item.path, item.location);
-   }
+   rememberLocations(settings.references);
    folderOrder = {root: next.root || '', revision: '', parents: {}};
    snapshotWarning = '';
    expanded.clear();
@@ -638,20 +741,15 @@ async function main(){
 
  async function revealNote(path: string) {
   folderOrder = await repo.folderOrder();
-  const parents = ancestors(folderOrder, path);
-  for (const directory of parents) {
-   if (expanded.size >= 300 && !expanded.has(directory)) {
-    notify('展开的目录已达上限，请折叠部分目录。');
-    return;
-   }
-   expanded.add(directory);
+  if (expandAncestors(path) !== undefined) {
+   notify('展开的目录已达上限，请折叠部分目录。');
+   return;
   }
   selected = {path, name: basename(path), kind: 'note'};
   await refreshTree();
   const index = rows.findIndex(entry => key(entry.path) === key(path));
   if (index >= 0) {
-   tree.scrollTop = Math.max(0, index * 34 - tree.clientHeight / 2);
-   renderTree();
+   centerTreeRow(index);
   }
  }
 
@@ -778,10 +876,10 @@ async function main(){
      locations.set(path, item.location);
     }
    }
-   if (inFolder && expanded.size < 300) {
+   if (inFolder && expanded.size < MAX_EXPANDED_FOLDERS) {
     expanded.add(inFolder);
    }
-   if (folder && expanded.size < 300) {
+   if (folder && expanded.size < MAX_EXPANDED_FOLDERS) {
     expanded.add(path);
    }
    selected = {path, name, kind: folder ? 'folder' : 'note'};
@@ -834,9 +932,7 @@ async function main(){
     }
     settings = await repo.settings();
     locations.delete(target.path);
-    for (const item of settings.references ?? []) {
-     locations.set(item.path, item.location);
-    }
+    rememberLocations(settings.references);
     await refreshTree();
     refreshReferences();
     await syncNotes();
@@ -904,7 +1000,9 @@ async function main(){
   document.body.append(menu);
   menu.style.left=Math.max(4,Math.min(x,window.innerWidth-menu.offsetWidth-4))+'px';menu.style.top=Math.max(4,Math.min(y,window.innerHeight-menu.offsetHeight-4))+'px';
   if(target){
-   const siblings=applyFolderOrder(directories.get(treeParent(folderOrder, target.path))||[],orderFor(treeParent(folderOrder, target.path))).filter(entry=>entry.kind===target.kind),index=siblings.findIndex(entry=>key(entry.path)===key(target.path));
+   const group = treeParent(folderOrder, target.path);
+   const siblings = orderedEntries(group).filter(entry => entry.kind === target.kind);
+   const index = siblings.findIndex(entry => key(entry.path) === key(target.path));
    const section=document.createElement('div');section.innerHTML='<hr><button data-action="up"'+(index<=0?' disabled':'')+'>上移</button><button data-action="down"'+(index<0||index>=siblings.length-1?' disabled':'')+'>下移</button><button data-action="move">移动到…</button><button data-action="reset-order">恢复同级默认排序</button>';menu.append(section);
    section.onclick=event=>{const action=(event.target as HTMLElement).dataset.action;if((event.target as HTMLButtonElement).disabled)return;if(action==='up')task(()=>stepFolder(target,-1));if(action==='down')task(()=>stepFolder(target,1));if(action==='move')task(()=>moveFolder(target));if(action==='reset-order')task(()=>arrangeFolder({source:'',parent:treeParent(folderOrder, target.path),placement:'reset'}));};
   }

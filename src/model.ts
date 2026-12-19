@@ -68,13 +68,26 @@ export class Workbench {
     try{await this.flushAll();return release;}
     catch(error){release();throw error;}
   }
-  edit(doc:Document,text:string){
-    if(doc.text===text)return;
-    doc.text=text;doc.revision++;
+
+  private scheduleFlush(doc: Document) {
+    doc.timer = setTimeout(() => {
+      void this.flush(doc).catch(() => {});
+    }, 500);
+  }
+
+  edit(doc: Document, text: string) {
+    if (doc.text === text) {
+      return;
+    }
+    doc.text = text;
+    doc.revision++;
     clearTimeout(doc.timer);
-    if(!doc.error)doc.timer=setTimeout(()=>{void this.flush(doc).catch(()=>{});},500);
+    if (!doc.error) {
+      this.scheduleFlush(doc);
+    }
     this.onChange(false);
   }
+
   async flush(doc:Document):Promise<void>{
     clearTimeout(doc.timer);
     if(doc.saving){await doc.saving;if(doc.dirty)return this.flush(doc);return;}
@@ -98,6 +111,11 @@ export class Workbench {
   }
   async flushAll(){for(const doc of this.panes)await this.flush(doc);}
   private release(doc:Document){clearTimeout(doc.timer);}
+
+  private readForNavigation(path: string, token: number) {
+    return this.readDocument(path, () => token === this.request && !this.fileOperation);
+  }
+
   async select(path:string, mode?:Mode, prepared?:Document){
     if(this.fileOperation)return;
     const token=++this.request;
@@ -105,7 +123,7 @@ export class Workbench {
     if(existing>=0){this.active=existing;if(mode)this.panes[existing].mode=mode;this.onChange(true);return;}
     const next = prepared?.path === path
       ? prepared
-      : await this.readDocument(path, () => token === this.request && !this.fileOperation);
+      : await this.readForNavigation(path, token);
     if (!next || token !== this.request) {
       return;
     }
@@ -126,8 +144,12 @@ export class Workbench {
   async follow(source:Document,path:string){
     if(this.fileOperation||!this.panes.includes(source))return;
     const token=++this.request;
-    if(key(source.path)===key(path)){this.active=this.panes.indexOf(source);this.onChange(false);return;}
-    const next=await this.readDocument(path,()=>token===this.request&&!this.fileOperation);if(!next||token!==this.request)return;
+    const next = key(source.path) === key(path)
+      ? source
+      : await this.readForNavigation(path, token);
+    if (!next || token !== this.request) {
+      return;
+    }
     if (next === source) {
       this.active = this.panes.indexOf(source);
       this.onChange(false);
@@ -150,6 +172,15 @@ export class Workbench {
     const token=++this.request;this.readEpoch++;await this.flushAll();if(token!==this.request)return;
     this.panes.forEach(d=>this.release(d));this.panes=[];this.active=0;this.onChange(true);
   }
+
+  private applyDiskNote(doc: Document, note: Note) {
+    doc.text = note.text;
+    doc.version = note.version;
+    doc.revision++;
+    doc.savedRevision = doc.revision;
+    doc.error = null;
+  }
+
   async reload(doc:Document){
     if(this.fileOperation||!this.panes.includes(doc))return;
     const epoch=this.readEpoch,path=doc.path,revision=doc.revision;
@@ -158,7 +189,8 @@ export class Workbench {
     if(!current())return;
     try{
       const note=await this.repo.read(path,true);if(!current())return;
-      doc.text=note.text;doc.version=note.version;doc.revision++;doc.savedRevision=doc.revision;doc.error=null;this.onChange(true);
+      this.applyDiskNote(doc, note);
+      this.onChange(true);
     }catch(error){if(current())throw error;}
   }
   async refresh(){
@@ -175,12 +207,17 @@ export class Workbench {
         if (doc.error?.code === 'missing' && note.version === doc.version) {
           doc.error = null;
           if (doc.dirty) {
-            doc.timer = setTimeout(() => {void this.flush(doc).catch(() => {});}, 500);
+            this.scheduleFlush(doc);
           }
         }
-        if(note.version!==doc.version){
-          if(doc.dirty){clearTimeout(doc.timer);doc.error={code:'conflict',message:'磁盘文件已被修改，请先处理冲突。'};}
-          else {doc.text=note.text;doc.version=note.version;doc.revision++;doc.savedRevision=doc.revision;doc.error=null;changed=true;}
+        if (note.version !== doc.version) {
+          if (doc.dirty) {
+            clearTimeout(doc.timer);
+            doc.error = {code: 'conflict', message: '磁盘文件已被修改，请先处理冲突。'};
+          } else {
+            this.applyDiskNote(doc, note);
+            changed = true;
+          }
         }
       } catch (error) {
         if (current()) {

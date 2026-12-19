@@ -1,7 +1,7 @@
 use crate::{
     app,
     autostart::{Autostart, Change, Status},
-    files::{Entry, Fault, Note, Result},
+    files::{stage_bytes, Entry, Fault, Note, Result},
     folder_order::{FolderAction, FolderOrder},
     local_links::{Handler, LinkGrant},
     native,
@@ -239,7 +239,6 @@ pub async fn save_note_copy(
     app: tauri::AppHandle,
     state: State<'_, AppState>,
 ) -> Result<Option<Reference>> {
-    use std::io::Write;
     let Some(selected) = app
         .dialog()
         .file()
@@ -263,11 +262,7 @@ pub async fn save_note_copy(
     {
         return Err(Fault::new("type", "请使用 .md 扩展名。"));
     }
-    let mut temp = tempfile::Builder::new()
-        .prefix(".shiye-")
-        .tempfile_in(path.parent().unwrap())?;
-    temp.write_all(text.as_bytes())?;
-    temp.as_file().sync_all()?;
+    let temp = stage_bytes(path.parent().unwrap(), ".shiye-", text.as_bytes())?;
     temp.persist_noclobber(&path)
         .map_err(|e| Fault::from(e.error))?;
     state.select_markdown(&path).map(Some)

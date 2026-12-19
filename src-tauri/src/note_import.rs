@@ -91,13 +91,7 @@ impl Settings {
             return Err(Fault::new("type", "请选择普通 Markdown（.md）文件。"));
         }
         let location = display_path(&full);
-        let identity = text_files::identity(&full)?;
-        if expected.is_some_and(|id| *id != identity) {
-            return Err(Fault::new(
-                "authorization",
-                "链接目标已被替换，请重新确认。",
-            ));
-        }
+        let identity = text_files::checked_link_identity(&full, expected)?;
         if let Some(ws) = self
             .root
             .as_ref()

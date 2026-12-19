@@ -59,8 +59,30 @@ export class TextWorkspace {
  private activeEditor(){const doc=this.model.current();return doc?this.editors.get(doc.id):undefined;}
  focus(){this.activeEditor()?.focus();}
  async show(){const wasPaused=[...this.editors.values()].some(editor=>editor.isPaused());this.visible=true;this.host.hidden=false;await this.render();if(this.visible&&wasPaused)this.focus();}
- pause(){this.visible=false;this.epoch++;this.cancelSearch();for(const editor of this.editors.values())editor.pause();this.host.hidden=true;}
- hide(){this.visible=false;this.epoch++;this.cancelSearch();for(const editor of this.editors.values())editor.destroy();this.editors.clear();this.panes.clear();this.paneHost.replaceChildren();this.host.hidden=true;}
+
+ private deactivate(mode: 'pause' | 'destroy') {
+  this.visible = false;
+  this.epoch++;
+  this.cancelSearch();
+  for (const editor of this.editors.values()) {
+   editor[mode]();
+  }
+  if (mode === 'destroy') {
+   this.editors.clear();
+   this.panes.clear();
+   this.paneHost.replaceChildren();
+  }
+  this.host.hidden = true;
+ }
+
+ pause() {
+  this.deactivate('pause');
+ }
+
+ hide() {
+  this.deactivate('destroy');
+ }
+
  destroy(){this.disposeTabDrag();this.hide();this.tabs.replaceChildren();this.tabEntries.clear();window.removeEventListener('keydown',this.keydown);}
  async render(){
   if(!this.visible)return;const refocus=!!(document.activeElement as HTMLElement|null)?.closest('.text-editor-host');const epoch=++this.epoch;this.cancelSearch();
@@ -128,7 +150,14 @@ export class TextWorkspace {
      onCapabilitiesChange:()=>this.update(),
      canEdit:text=>{if(!this.model.canEdit(doc))return false;const sum=this.model.documents.reduce((n,d)=>n+(d.id===doc.id?text.length:d.length),0);if(sum>MAX_TEXT_LENGTH){this.notify('文本总长度超过 16 Mi 个代码单元，请先关闭部分文档。');return false;}return true;}
  };}
- private changed(){if(this.searchOpen){clearTimeout(this.searchTimer);this.searchTimer=setTimeout(()=>this.task(()=>this.runSearch()),180);}this.update();}
+
+ private changed() {
+  if (this.searchOpen) {
+   this.scheduleSearch(180);
+  }
+  this.update();
+ }
+
  update(){
   if(!this.visible)return;const current=this.model.current();
   this.host.setAttribute('aria-busy', String(this.model.opening));
@@ -255,6 +284,19 @@ export class TextWorkspace {
   const key=event.key.toLowerCase();if(event.ctrlKey&&!event.altKey){const action=key==='n'?'new':key==='o'?'open':key==='s'?(event.shiftKey?'save-as':'save'):key==='w'?'close':key==='f'?'find':key==='h'?'replace':undefined;if(action){event.preventDefault();this.task(()=>this.action(action));return;}if(key==='tab'){event.preventDefault();this.cycle(event.shiftKey?-1:1);}if(key==='g'){event.preventDefault();this.task(()=>this.goTo());}}
   if(event.key==='F3'){event.preventDefault();this.find(event.shiftKey);}
  }
+
+ private scheduleSearch(delay: number) {
+  clearTimeout(this.searchTimer);
+  this.searchTimer = setTimeout(() => this.task(() => this.runSearch()), delay);
+ }
+
+ private closeSearch() {
+  this.searchOpen = false;
+  this.searchHost.hidden = true;
+  this.cancelSearch();
+  this.activeEditor()?.focus();
+ }
+
  private cancelSearch(){clearTimeout(this.searchTimer);this.searching++;for(const editor of this.editors.values())editor.clearSearch();}
  openSearch(replace=false){if(!this.visible||this.model.frozen||!this.model.current())return;this.searchOpen=true;this.replaceOpen=replace;this.scope=this.activeEditor()?.selectionScope()??undefined;this.searchDocument=this.model.current()!.id;this.buildSearch();this.searchHost.querySelector<HTMLInputElement>('[name="query"]')?.focus();}
  private buildSearch(){
@@ -262,10 +304,36 @@ export class TextWorkspace {
   const id=this.model.current()?.id??'';if(id!==this.searchDocument){this.searchDocument=id;this.scope=this.activeEditor()?.selectionScope()??undefined;}
   if(!this.searchHost.firstElementChild){
   this.searchHost.innerHTML='<div class="text-search-main"><label class="text-search-input"><span class="sr-only">查找内容</span><input name="query" aria-label="查找内容" autocomplete="off" placeholder="查找内容"></label><button data-search="previous" title="上一个 · Shift+F3" aria-label="上一个匹配">'+icon('up')+'</button><button data-search="next" title="下一个 · F3" aria-label="下一个匹配">'+icon('down')+'</button><span class="text-search-result" role="status"></span><button data-search="close" aria-label="关闭查找">'+icon('close')+'</button></div><div class="text-search-flags"><label><input type="checkbox" name="case">区分大小写</label><label><input type="checkbox" name="word">整词</label><label><input type="checkbox" name="regex">正则表达式</label><label><input type="checkbox" name="dot">点号跨行</label><label><input type="checkbox" name="scope"'+(!this.scope||this.scope.from===this.scope.to?' disabled':'')+'>仅选区</label><button data-search="toggle">'+(this.replaceOpen?'收起替换':'展开替换')+'</button></div><div class="text-replace-row"'+(this.replaceOpen?'':' hidden')+'><label class="text-search-input"><span class="sr-only">替换内容</span><input name="replacement" aria-label="替换内容" autocomplete="off" placeholder="替换内容"></label><button data-search="replace">替换当前</button><button data-search="replace-all">全部替换</button><small>正则替换：$1、$&lt;name&gt;、$$</small></div>';
-  this.searchHost.oninput=event=>{const field=event.target as HTMLInputElement;if(field.name==='regex'){const word=this.searchHost.querySelector<HTMLInputElement>('[name="word"]')!;word.disabled=field.checked;if(field.checked)word.checked=false;}clearTimeout(this.searchTimer);this.searchTimer=setTimeout(()=>this.task(()=>this.runSearch()),160);};
-  this.searchHost.onkeydown=event=>{if(event.key==='Escape'){event.preventDefault();this.searchOpen=false;this.searchHost.hidden=true;this.cancelSearch();this.activeEditor()?.focus();}if(event.key==='Enter'&&!(event.target as HTMLElement).matches('button')){event.preventDefault();clearTimeout(this.searchTimer);this.task(async()=>{await this.runSearch();this.find(event.shiftKey);});}};
+  this.searchHost.oninput = event => {
+   const field = event.target as HTMLInputElement;
+   if (field.name === 'regex') {
+    const word = this.searchHost.querySelector<HTMLInputElement>('[name="word"]')!;
+    word.disabled = field.checked;
+    if (field.checked) {
+     word.checked = false;
+    }
+   }
+   this.scheduleSearch(160);
+  };
+  this.searchHost.onkeydown = event => {
+   if (event.key === 'Escape') {
+    event.preventDefault();
+    this.closeSearch();
+   }
+   if (event.key === 'Enter' && !(event.target as HTMLElement).matches('button')) {
+    event.preventDefault();
+    clearTimeout(this.searchTimer);
+    this.task(async () => {
+     await this.runSearch();
+     this.find(event.shiftKey);
+    });
+   }
+  };
   this.searchHost.onclick=event=>{const action=(event.target as HTMLElement).closest<HTMLElement>('[data-search]')?.dataset.search;if(!action)return;this.task(async()=>{
-   if(action==='close'){this.searchOpen=false;this.searchHost.hidden=true;this.cancelSearch();this.activeEditor()?.focus();return;}
+   if (action === 'close') {
+    this.closeSearch();
+    return;
+   }
    if(action==='toggle'){this.replaceOpen=!this.replaceOpen;this.searchHost.querySelector<HTMLElement>('.text-replace-row')!.hidden=!this.replaceOpen;(event.target as HTMLElement).textContent=this.replaceOpen?'收起替换':'展开替换';return;}
    const result=await this.runSearch();if(!result)return;
    if(action==='previous'||action==='next'){this.find(action==='previous');return;}

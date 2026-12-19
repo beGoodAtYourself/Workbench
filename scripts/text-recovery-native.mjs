@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import {chromium,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {mkdir,readFile,writeFile,copyFile,readdir,lstat,open,unlink,statfs} from 'node:fs/promises';
-import {createServer} from 'node:net';
+import {workspace, loopbackPort, runningTextQa, createInvoker} from './native-qa.mjs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
-const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const source=path.resolve(workspace,process.argv.slice(2).find(value=>value.endsWith('.exe'))??'src-tauri/target/text-editor/release/shiye-text-qa.exe');
 const inside=(root,target)=>{const relative=path.relative(root,path.resolve(target));return !!relative&&!relative.startsWith('..'+path.sep)&&relative!=='..'&&!path.isAbsolute(relative);};
 if(!inside(path.join(workspace,'src-tauri','target'),source))throw new Error('The executable must be a QA build inside this workspace target directory.');
@@ -27,8 +25,7 @@ async function command(executable,args,options={}){
  if(code!==0)throw new Error(executable+' failed ('+code+'): '+stderr.trim());return stdout.trim();
 }
 // Another textqa instance would share the Win32 single-instance identity, regardless of its directory.
-const existing=await command('powershell.exe',['-NoProfile','-NonInteractive','-Command',"@(Get-CimInstance Win32_Process -Filter \"Name='shiye-text-qa.exe'\" | Select-Object ProcessId,ExecutablePath) | ConvertTo-Json -Compress"]);
-const instances=existing?JSON.parse(existing):[],running=Array.isArray(instances)?instances:instances?[instances]:[];
+const running = await runningTextQa(command);
 if(running.length){report.status='blocked';report.existingInstances=running;report.completedAt=new Date().toISOString();await writeFile(reportPath,JSON.stringify(report,null,2));throw new Error('Another textqa instance is running. Refusing to reuse or terminate a process not owned by this harness.');}
 
 let current,lockProcess,paddingFile;
@@ -36,7 +33,7 @@ async function makeScenario(name){
  const data=path.join(base,name),fixtures=path.join(data,'files'),recovery=path.join(data,'text-recovery');await mkdir(fixtures,{recursive:true});
  await writeFile(path.join(fixtures,'验证笔记.md'),'# 恢复故障隔离笔记\n\n只用于这个验收目录。\n');
  await writeFile(path.join(data,'settings.json'),JSON.stringify({root:fixtures,shortcut:'Control+Alt+F10',floating:false,session:{module:'text',panes:[{path:'验证笔记.md',mode:'preview',cursor:0,scroll:0}],expanded:[]}}));
- const listener=createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));
+ const port = await loopbackPort();
  const scenario={name,data,fixtures,recovery,port,manifest:path.join(recovery,'manifest.json'),pids:[]};report.scenarios.push(scenario);return scenario;
 }
 async function start(scenario){
@@ -54,10 +51,7 @@ async function start(scenario){
  }
  throw new Error('Cannot attach to isolated WebView2: '+lastError);
 }
-async function invoke(command,args={}){
- const result=await current.page.evaluate(async([command,args])=>{try{return {ok:true,value:await window.__TAURI_INTERNALS__.invoke(command,args)};}catch(error){return {ok:false,error:{code:error?.code,message:error?.message??String(error)}};}},[command,args]);
- if(!result.ok)throw result.error;return result.value;
-}
+const invoke = createInvoker(() => current.page);
 async function ready(){await expect.poll(async()=>{const status=await invoke('profile_text_status');return status.lifecycleReady&&status.confirmedGeneration===status.generation;},{timeout:15000}).toBe(true);}
 const content=()=>current.page.locator('#text-workspace .cm-content').first();
 async function createDraft(text){await current.page.locator('#nav-text').click();await current.page.getByRole('button',{name:'新建文本',exact:true}).click();await content().fill(text);await ready();const snapshot=await invoke('text_restore');assert.equal(snapshot.documents.length,1);assert.equal(await invoke('text_recover',{id:snapshot.documents[0].id}),text);return snapshot;}

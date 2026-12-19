@@ -3,14 +3,20 @@ import assert from 'node:assert/strict';
 import {chromium,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {mkdir,readFile,writeFile,copyFile,readdir} from 'node:fs/promises';
-import {createServer} from 'node:net';
+import {
+  workspace,
+  loopbackPort,
+  textQaSource,
+  inside,
+  command,
+  runningTextQa,
+  createInvoker,
+  waitForTextReady
+} from './native-qa.mjs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
-const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
-const source=path.resolve(workspace,process.argv.slice(2).find(value=>value.endsWith('.exe'))??'src-tauri/target/text-editor/qa/shiye-text-qa.exe');
-const inside=(root,target)=>{const relative=path.relative(root,path.resolve(target));return !!relative&&relative!=='..'&&!relative.startsWith('..'+path.sep)&&!path.isAbsolute(relative);};
+const source = textQaSource();
 if(!inside(path.join(workspace,'src-tauri','target'),source))throw new Error('Only a QA executable inside this workspace target is allowed.');
 const binary=await readFile(source),hash=value=>createHash('sha256').update(value).digest('hex');
 if(!binary.includes(Buffer.from('local.shiye.workbench.textqa')))throw new Error('The isolated textqa application identity is required.');
@@ -18,12 +24,11 @@ const data=path.join(workspace,'.qa','text-editor-native-'+Date.now()),fixtures=
 const reportPath=path.join(workspace,'docs','verification','raw','text-editor-editing.json');
 for(const directory of [fixtures,path.dirname(executable),path.dirname(reportPath)])await mkdir(directory,{recursive:true});await copyFile(source,executable);
 await writeFile(path.join(data,'settings.json'),JSON.stringify({root:null,shortcut:'Control+Alt+F10',floating:false,session:{module:'text',panes:[],expanded:[]}}));
-const listener=createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));
+const port = await loopbackPort();
 const report={startedAt:new Date().toISOString(),source,sha256:hash(binary),executable,data,fixtures,port,scope:'Isolated textqa release WebView2, genuine keyboard/mouse editing, code menus and keyboard-operated tab ordering with two untitled drafts. No file picker, original file, user notes or system clipboard mutation.',checks:[],pageErrors:[]};
 const delay=ms=>new Promise(resolve=>setTimeout(resolve,ms));
 function check(name,details){report.checks.push({name,pass:true,...(details===undefined?{}:{details})});console.log(name);}
-async function command(program,args){const child=spawn(program,args,{windowsHide:true,stdio:['ignore','pipe','pipe']});let stdout='',stderr='';child.stdout.setEncoding('utf8');child.stderr.setEncoding('utf8');child.stdout.on('data',value=>stdout+=value);child.stderr.on('data',value=>stderr+=value);const code=await new Promise((resolve,reject)=>{child.once('error',reject);child.once('exit',resolve);});if(code!==0)throw new Error(program+' failed ('+code+'): '+stderr);return stdout.trim();}
-const existing=await command('powershell.exe',['-NoProfile','-NonInteractive','-Command',"@(Get-CimInstance Win32_Process -Filter \"Name='shiye-text-qa.exe'\" | Select-Object ProcessId,ExecutablePath) | ConvertTo-Json -Compress"]),instances=existing?JSON.parse(existing):[],running=Array.isArray(instances)?instances:instances?[instances]:[];
+const running = await runningTextQa();
 if(running.length){report.status='blocked';report.existingInstances=running;report.completedAt=new Date().toISOString();await writeFile(reportPath,JSON.stringify(report,null,2));throw new Error('Another textqa owner is running; refusing to attach, wake or terminate it.');}
 
 let owner,browser,page;
@@ -32,8 +37,8 @@ async function connect(){let last;for(let attempt=0;attempt<100;attempt++){
  try{browser=await chromium.connectOverCDP('http://127.0.0.1:'+port,{timeout:1000});page=browser.contexts()[0].pages()[0];if(!page)throw new Error('No WebView page yet.');page.setDefaultTimeout(12000);page.on('pageerror',error=>report.pageErrors.push(error.message));await page.locator('#text-workspace').waitFor();await expect(page.getByRole('button',{name:'新建文本',exact:true})).toBeEnabled();return;}
  catch(error){last=error;await browser?.close().catch(()=>{});browser=undefined;await delay(150);}
 }throw new Error('Cannot attach to the isolated WebView2: '+last);}
-async function invoke(command,args={}){const result=await page.evaluate(async([command,args])=>{try{return {ok:true,value:await window.__TAURI_INTERNALS__.invoke(command,args)};}catch(error){return {ok:false,error:{code:error?.code,message:error?.message??String(error)}};}},[command,args]);if(!result.ok)throw result.error;return result.value;}
-async function ready(){await expect.poll(async()=>{const status=await invoke('profile_text_status');return status.lifecycleReady&&status.generation===status.confirmedGeneration;},{timeout:15000}).toBe(true);}
+const invoke = createInvoker(() => page);
+const ready = () => waitForTextReady(invoke, expect);
 const editor=()=>page.locator('#text-workspace .cm-content');
 const text=()=>editor().locator('.cm-line').allTextContents().then(lines=>lines.join('\n'));
 async function menu(action,keyboard=false){const summary=page.getByLabel('更多文本操作',{exact:true}),button=page.locator('[data-text-action="'+action+'"]');if(keyboard){await summary.focus();await summary.press('Enter');await button.focus();await button.press('Enter');}else{await summary.click();await button.click();}}

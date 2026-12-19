@@ -1,7 +1,7 @@
 import {EditorState,StateEffect,type Extension} from '@codemirror/state';
 import {EditorView,keymap} from '@codemirror/view';
 import {defaultKeymap,historyKeymap,indentWithTab} from '@codemirror/commands';
-import {editorBase} from './editor-base';
+import {editorBase, historyNeedsReset} from './editor-base';
 import {markdown} from '@codemirror/lang-markdown';
 import {syntaxTree,syntaxHighlighting} from '@codemirror/language';
 import {Lexer} from 'marked';
@@ -11,11 +11,9 @@ import {codeDescriptions,tokenHighlighter} from './code-languages';
 import {formatTransaction,type FormatAction,type FormatOptions} from './formatting';
 import {formatToolbar} from './format-toolbar';
 const memory=new WeakMap<Document,EditorState>();
-const metrics=new WeakMap<Document,{changes:number;bytes:number}>();
 export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,link:(href:string)=>void,save:()=>void,focus:()=>void){
  let disposed=false;
  let updateToolbar=()=>{};
- const meter=metrics.get(doc)??{changes:0,bytes:0};metrics.set(doc,meter);
  function extensions():Extension[]{
   return [
    ...editorBase(),
@@ -25,8 +23,18 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
    EditorView.updateListener.of(update=>{
     doc.cursor=update.state.selection.main.head;memory.set(doc,update.state);
     if(update.docChanged||update.selectionSet)updateToolbar();
-    if(update.docChanged){edit(update.state.doc.toString());meter.changes++;update.changes.iterChanges((_a,_b,_c,_d,inserted)=>{meter.bytes+=inserted.length;});
-     if(meter.changes>=200||meter.bytes>4*1024*1024){meter.changes=0;meter.bytes=0;queueMicrotask(()=>{if(!disposed){const next=state(view.state.doc.toString(),view.state.selection.main.head);view.setState(next);memory.set(doc,next);updateToolbar();}});}
+    if (update.docChanged) {
+     edit(update.state.doc.toString());
+     if (historyNeedsReset(doc, update.changes)) {
+      queueMicrotask(() => {
+       if (!disposed) {
+        const next = state(view.state.doc.toString(), view.state.selection.main.head);
+        view.setState(next);
+        memory.set(doc, next);
+        updateToolbar();
+       }
+      });
+     }
     }
    }),
    EditorView.domEventHandlers({

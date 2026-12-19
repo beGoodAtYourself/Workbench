@@ -2,12 +2,10 @@
 import {chromium,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {mkdir,readFile,writeFile,copyFile,rename,rmdir} from 'node:fs/promises';
-import {createServer} from 'node:net';
+import {workspace, loopbackPort} from './native-qa.mjs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
-const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const source=path.resolve(workspace,process.argv[2]||'src-tauri/target/startup/qa/shiye-startup-qa.exe');
 if(!source.startsWith(path.join(workspace,'src-tauri','target')+path.sep))throw new Error('The QA source must be inside this workspace target directory.');
 const binary=await readFile(source);
@@ -21,7 +19,7 @@ await copyFile(source,exe);await copyFile(source,otherExe);
 await writeFile(path.join(notes,'登录恢复.md'),'# 登录恢复\n\n此文档只用于隔离验收。\n');
 const initialSettings={root:notes,shortcut:'Control+Alt+F11',floating:false,session:{module:'notes',expanded:[],panes:[{path:'登录恢复.md',mode:'preview',cursor:0,scroll:0}]}};
 await writeFile(settingsPath,JSON.stringify(initialSettings));
-const listener=createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));
+const port = await loopbackPort();
 const env={...process.env,SHIYE_DATA_DIR:data,SHIYE_AUTOSTART_QA:'1',WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port};
 const hash=bytes=>createHash('sha256').update(bytes).digest('hex');
 const report={date:new Date().toISOString(),source,sha256:hash(binary),executable:exe,data,checks:[],configuration:'Release code and assets with isolated startupqa identifier, fixed startupqa Run value, and synthetic note library. Simulated login arguments and real WebView2; this does not replace an actual sign-out/sign-in acceptance.'};

@@ -1,5 +1,5 @@
 use crate::{
-    files::{validate_name, version, Fault, Result, Workspace},
+    files::{read_limited, stage_bytes, validate_name, version, Fault, Result, Workspace},
     note_import::external,
     settings::Settings,
     text_files::path_key,
@@ -8,7 +8,6 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::{BTreeMap, HashSet},
     fs,
-    io::{Read, Write},
     path::{Path, PathBuf},
 };
 
@@ -287,15 +286,10 @@ fn read_bytes(path: &Path) -> Result<Option<Vec<u8>>> {
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e.into()),
     };
-    let mut bytes = Vec::new();
-    file.take(LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > LIMIT {
-        return Err(Fault::new(
-            "order",
-            "列表顺序记录超过 1 MiB，已保留原记录。",
-        ));
-    }
-    Ok(Some(bytes))
+    read_limited(file, LIMIT, || {
+        Fault::new("order", "列表顺序记录超过 1 MiB，已保留原记录。")
+    })
+    .map(Some)
 }
 
 fn load(path: &Path, key: &str) -> Result<(Layout, Option<String>)> {
@@ -383,11 +377,7 @@ impl FolderStore {
         }
         let dir = cached.path.parent().unwrap();
         fs::create_dir_all(dir)?;
-        let mut temp = tempfile::Builder::new()
-            .prefix(".shiye-order-")
-            .tempfile_in(dir)?;
-        temp.write_all(&bytes)?;
-        temp.as_file().sync_all()?;
+        let temp = stage_bytes(dir, ".shiye-order-", &bytes)?;
         if read_bytes(&cached.path)?.as_ref().map(|b| version(b)) != cached.baseline {
             return Err(stale());
         }

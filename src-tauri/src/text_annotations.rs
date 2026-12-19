@@ -1,10 +1,10 @@
 //! 本机文本标注索引；仅存范围与正文摘要，不改动原文件。
 use crate::{
-    files::{version, Fault, Result},
+    files::{read_limited, version, Fault, Result},
     text_files::{path_key, TextFile},
 };
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, fs, io::Read, path::Path};
+use std::{collections::BTreeMap, fs, path::Path};
 
 pub const INDEX_LIMIT: usize = 4 * 1024 * 1024;
 pub const MARK_LIMIT: usize = 256;
@@ -91,11 +91,7 @@ pub fn load(root: &Path) -> Result<Index> {
     if file.metadata()?.len() > INDEX_LIMIT as u64 {
         return Err(invalid());
     }
-    let mut bytes = Vec::new();
-    file.take(INDEX_LIMIT as u64 + 1).read_to_end(&mut bytes)?;
-    if bytes.len() > INDEX_LIMIT {
-        return Err(invalid());
-    }
+    let bytes = read_limited(file, INDEX_LIMIT, invalid)?;
     let index: Index = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
     if index.schema != 1 || index.entries.len() > 2048 || index.hash != digest(&index)? {
         return Err(invalid());

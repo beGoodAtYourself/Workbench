@@ -1,10 +1,10 @@
 //! Strict text codecs and precise disk identities. No IPC accepts a filesystem path here.
-use crate::files::{version, Fault, Result};
+use crate::files::{stage_bytes, version, Fault, Result};
 use serde::{Deserialize, Serialize};
 use std::os::windows::{fs::MetadataExt, io::AsRawHandle};
 use std::{
     fs,
-    io::{Read, Write},
+    io::Read,
     path::{Component, Path, PathBuf},
 };
 
@@ -161,6 +161,19 @@ pub fn file_identity(file: &fs::File) -> Result<Identity> {
 pub fn identity(path: &Path) -> Result<Identity> {
     file_identity(&fs::File::open(ordinary_path(path, true)?)?)
 }
+
+/// 打开已确认的本地链接时，核对目标仍是用户授权的文件。
+pub fn checked_link_identity(path: &Path, expected: Option<&Identity>) -> Result<Identity> {
+    let current = identity(path)?;
+    if expected.is_some_and(|id| *id != current) {
+        return Err(Fault::new(
+            "authorization",
+            "链接目标已被替换，请重新确认。",
+        ));
+    }
+    Ok(current)
+}
+
 pub fn read_bytes(path: &Path, expected: Option<&Identity>) -> Result<(Vec<u8>, Identity)> {
     let canonical = ordinary_path(path, true)?;
     let file = fs::File::open(&canonical)?;
@@ -340,11 +353,7 @@ pub fn atomic_write(
         Ok(())
     };
     check()?;
-    let mut temp = tempfile::Builder::new()
-        .prefix(".shiye-text-")
-        .tempfile_in(path.parent().unwrap())?;
-    temp.write_all(bytes)?;
-    temp.as_file().sync_all()?;
+    let temp = stage_bytes(path.parent().unwrap(), ".shiye-text-", bytes)?;
     let committed_identity = file_identity(temp.as_file())?;
     check()?;
     if baseline.is_some() {

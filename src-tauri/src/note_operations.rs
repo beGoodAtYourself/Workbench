@@ -1,5 +1,5 @@
 use crate::{
-    files::{validate_name, Fault, Result},
+    files::{complete_name, validate_name, Fault, Result},
     note_import::external,
     settings::{AppState, Settings},
     text_files::{display_path, identity, path_key, Identity},
@@ -76,12 +76,7 @@ impl Pending {
         if input.to_lowercase().starts_with(".shiye-") {
             return Err(Fault::new("name", "文件名使用了内部保留前缀。"));
         }
-        let name = if input.to_lowercase().ends_with(".md") {
-            input.to_owned()
-        } else {
-            format!("{input}.md")
-        };
-        validate_name(&name)?;
+        let name = complete_name(input, false)?;
         let target = self.full.with_file_name(&name);
         let path = renamed_key(&self.path, &name);
         if target != self.full {

@@ -2,10 +2,10 @@ import {paintHighlights,sameHighlights,type HighlightColor,type TextHighlight} f
 import {highlightDecorations,highlightHistory,setTextHighlights,textHighlights} from './text-highlight-state';
 import {Compartment,EditorSelection,EditorState,Facet,StateEffect,StateField,Transaction,type Extension} from '@codemirror/state';
 import {Decoration,EditorView,ViewPlugin,keymap,type DecorationSet,type ViewUpdate} from '@codemirror/view';
-import {copyLineDown,defaultKeymap,history,historyKeymap,indentLess,indentMore,invertedEffects,isolateHistory,redo,toggleComment,undo} from '@codemirror/commands';
+import {copyLineDown,defaultKeymap,historyKeymap,indentLess,indentMore,invertedEffects,isolateHistory,redo,toggleComment,undo} from '@codemirror/commands';
 import {bracketMatching,foldCode,foldGutter,foldKeymap,foldNodeProp,foldService,indentUnit,syntaxHighlighting,unfoldCode,type LanguageSupport} from '@codemirror/language';
 import {isFallbackSupport,textLanguages,tokenHighlighter} from './code-languages';
-import {editorBase,editorPosition,lineColumnPosition,measureHistory} from './editor-base';
+import {editorBase, editorHistory, editorPosition, historyNeedsReset, lineColumnPosition} from './editor-base';
 import {TextSearchClient} from './text-search-client';
 import {replacementFor,type SearchOptions,type SearchResult,type SearchScope} from './text-search';
 import {MAX_TEXT_LENGTH,type TextEncoding,type TextEol,type TextRecord} from './text-types';
@@ -35,10 +35,17 @@ export interface TextEditorCallbacks {
  onCapabilitiesChange?:(capabilities:TextLanguageCapabilities)=>void;
 }
 export type TextEditorCommand='undo'|'redo'|'duplicateLine'|'indent'|'outdent'|'comment'|'fold'|'unfold'|'selectAll';
-const memory=new WeakMap<TextEditorDocument,{state:EditorState;text:string}>(),metrics=new WeakMap<TextEditorDocument,{changes:number;bytes:number}>();
+const memory = new WeakMap<TextEditorDocument, {state: EditorState; text: string}>();
 const repaintSearch=StateEffect.define<null>();
 // Cached document state owns history and metadata, never a mounted editor's callbacks or plugins.
-function persistentExtensions(format:OutputFormat,marks:readonly TextHighlight[]):Extension[]{return [history({minDepth:100}),outputFormatHistory(format),highlightHistory(marks),EditorState.allowMultipleSelections.of(true)];}
+function persistentExtensions(format: OutputFormat, marks: readonly TextHighlight[]): Extension[] {
+ return [
+  editorHistory(),
+  outputFormatHistory(format),
+  highlightHistory(marks),
+  EditorState.allowMultipleSelections.of(true)
+ ];
+}
 
 export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:TextEditorCallbacks){
  let disposed=false,paused=false,binding=0,languageId=doc.language,languageGeneration=0,searchGeneration=0,loadedLanguage:LanguageSupport|undefined,searchResult:SearchResult|null=null,searchOptions:SearchOptions|null=null,matchIndex=-1;
@@ -48,7 +55,6 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
  let capabilities=unavailableCapabilities('纯文本模式');
  const language=new Compartment(),settings=new Compartment(),client=new TextSearchClient();
  const options={tabSize:doc.tabSize,indentWithTabs:doc.indentWithTabs,wrap:doc.wrap};
- let meter=metrics.get(doc)??{changes:0,bytes:0};metrics.set(doc,meter);
  const notice=(message:string)=>callbacks.onNotice?.(message);
  const publishCapabilities=(value:TextLanguageCapabilities)=>{capabilities=value;callbacks.onCapabilitiesChange?.(value);};
  const hasCapability=(name:'comment'|'fold')=>{if(capabilities[name])return true;notice(name==='comment'?capabilities.commentReason:capabilities.foldReason);return false;};
@@ -95,8 +101,18 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
     text=update.state.doc.toString();
     if(searchOptions?.scope){let scope=searchOptions.scope;for(const tr of update.transactions)scope={from:tr.changes.mapPos(scope.from,-1),to:tr.changes.mapPos(scope.to,1)};searchOptions={...searchOptions,scope};}
     resetSearch();callbacks.onEdit(text,update.state.field(textHighlights));
-    let inserted=0;update.changes.iterChanges((_a,_b,_c,_d,text)=>{inserted+=text.length;});
-    if(measureHistory(meter,inserted)){meter.changes=0;meter.bytes=0;const scheduledBinding=binding;historyResetBinding=binding;queueMicrotask(()=>{if(!disposed&&binding===scheduledBinding){historyResetBinding=undefined;const next=makeState(text,view.state.selection,view.state.field(outputFormat));view.setState(next);memory.set(doc,{state:next,text});}});}
+    if (historyNeedsReset(doc, update.changes)) {
+     const scheduledBinding = binding;
+     historyResetBinding = binding;
+     queueMicrotask(() => {
+      if (!disposed && binding === scheduledBinding) {
+       historyResetBinding = undefined;
+       const next = makeState(text, view.state.selection, view.state.field(outputFormat));
+       view.setState(next);
+       memory.set(doc, {state: next, text});
+      }
+     });
+    }
    }
    if(!update.docChanged&&!sameHighlights(update.startState.field(textHighlights),update.state.field(textHighlights)))callbacks.onHighlights?.(update.state.field(textHighlights));
    memory.set(doc,{state:update.state,text});
@@ -142,6 +158,14 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
   const commands={undo,redo,duplicateLine:copyLineDown,indent:indentMore,outdent:indentLess,comment:toggleComment,fold:foldCode,unfold:unfoldCode,selectAll:(view:EditorView)=>{view.dispatch({selection:{anchor:0,head:view.state.doc.length}});return true;}};
   const success=commands[name](view);if(!success&&['comment','fold','unfold'].includes(name))notice(name==='comment'?'当前语言或位置不支持注释':'当前位置没有可折叠的代码');view.focus();return success;
  }
+
+ function searchIsCurrent(generation: number, snapshot: EditorState['doc'], revision: number) {
+  return !disposed && !paused &&
+   generation === searchGeneration &&
+   view.state.doc === snapshot &&
+   doc.revision === revision;
+ }
+
  function search(value:SearchOptions):Promise<SearchResult>{
   const key=JSON.stringify(value),snapshot=view.state.doc,revision=doc.revision;
   if(disposed||paused)return Promise.resolve({documentId:doc.id,revision,generation:searchGeneration,status:'cancelled',matches:[],scope:value.scope??{from:0,to:text.length}});
@@ -150,7 +174,9 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
   searchOptions={...value,scope:value.scope?{...value.scope}:undefined};const generation=++searchGeneration;
   searchResult=null;matchIndex=-1;view.dispatch({effects:repaintSearch.of(null)});
   const promise=client.run(doc.id,revision,text,searchOptions).then(result=>{
-   if(disposed||paused||generation!==searchGeneration||view.state.doc!==snapshot||doc.revision!==revision)return {...result,status:'cancelled' as const,matches:[],changes:undefined};
+   if (!searchIsCurrent(generation, snapshot, revision)) {
+    return {...result, status: 'cancelled' as const, matches: [], changes: undefined};
+   }
    searchResult = result;
    matchIndex = -1;
    view.dispatch({effects: repaintSearch.of(null)});
@@ -178,8 +204,13 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
  async function replaceAll(replacement:string):Promise<number>{
   if(disposed||paused||!searchOptions)return 0;
   pendingSearch=null;
-  const snapshot=view.state.doc,revision=doc.revision,generation=++searchGeneration,result=await client.run(doc.id,revision,text,searchOptions,replacement);
-  if(disposed||paused||generation!==searchGeneration||view.state.doc!==snapshot||doc.revision!==revision)return 0;
+  const snapshot = view.state.doc;
+  const revision = doc.revision;
+  const generation = ++searchGeneration;
+  const result = await client.run(doc.id, revision, text, searchOptions, replacement);
+  if (!searchIsCurrent(generation, snapshot, revision)) {
+   return 0;
+  }
   if (result.status !== 'ok' || !result.changes) {
    searchResult = result;
    notice(result.message ?? '替换未执行');
@@ -215,7 +246,6 @@ export function textEditor(parent:HTMLElement,doc:TextEditorDocument,callbacks:T
    // its worker, parser, callbacks and DOM bindings do not follow it.
    doc=next;callbacks=nextCallbacks;text=doc.text;paused=false;pausedStyles=[];loadedLanguage=undefined;languageId=doc.language;
    Object.assign(options,{tabSize:doc.tabSize,indentWithTabs:doc.indentWithTabs,wrap:doc.wrap});
-   meter=metrics.get(doc)??{changes:0,bytes:0};metrics.set(doc,meter);
    capabilities=unavailableCapabilities('纯文本模式');view.setState(documentState());restoreScroll();
    if(languageId!=='plain')void setLanguage(languageId);
   },

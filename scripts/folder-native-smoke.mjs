@@ -3,12 +3,10 @@
 import {chromium,expect} from '@playwright/test';
 import {spawn} from 'node:child_process';
 import {mkdir,readFile,writeFile,readdir,stat,rename,rmdir,chmod} from 'node:fs/promises';
-import {createServer} from 'node:net';
+import {workspace, loopbackPort, createInvoker} from './native-qa.mjs';
 import {createHash} from 'node:crypto';
 import path from 'node:path';
-import {fileURLToPath} from 'node:url';
 
-const workspace=path.resolve(path.dirname(fileURLToPath(import.meta.url)),'..');
 const exe=path.resolve(workspace,process.argv[2]||'src-tauri/target/folder-moves/release/shiye.exe');
 if(!exe.startsWith(path.join(workspace,'src-tauri','target')+path.sep))throw new Error('QA executable must be inside this workspace target directory.');
 const executableBytes=await readFile(exe);
@@ -23,7 +21,7 @@ await writeFile(path.join(notes,'项目/资料/A.md'),'\uFEFF# 资料 A\r\n\r\n[
 await writeFile(path.join(notes,'项目/资料/子目录/B.md'),'# 资料 B\n\n第二个窗格的正文。\n');
 await writeFile(path.join(notes,'项目/资料/附件.dat'),Buffer.from([0,255,13,10,1,2,128,254]));
 await writeFile(path.join(data,'settings.json'),JSON.stringify({root:notes,shortcut:'Control+Alt+F10',floating:false,session:{module:'notes',expanded:['项目','项目/资料','归档'],panes:[{path:'入口.md',mode:'preview',cursor:0,scroll:0}]}}));
-const listener=createServer();await new Promise(resolve=>listener.listen(0,'127.0.0.1',resolve));const port=listener.address().port;await new Promise(resolve=>listener.close(resolve));
+const port = await loopbackPort();
 const env={...process.env,SHIYE_DATA_DIR:data,SHIYE_PROFILE:'1',WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS:'--remote-debugging-port='+port};
 const sha256=bytes=>createHash('sha256').update(bytes).digest('hex');
 const assetNames=['index.html',...(await readdir(path.join(workspace,'dist','assets'))).map(name=>'assets/'+name)].sort();
@@ -43,10 +41,7 @@ async function start(){
  }
  throw new Error('Cannot attach to the isolated WebView2 fixture.');
 }
-const invoke=async(command,args={})=>{
- const result=await page.evaluate(async([command,args])=>{try{return {ok:true,value:await window.__TAURI_INTERNALS__.invoke(command,args)};}catch(error){return {ok:false,error:{code:error?.code,message:error?.message||String(error)}};}},[command,args]);
- if(!result.ok)throw result.error;return result.value;
-};
+const invoke = createInvoker(() => page, {fallbackOnEmpty: true});
 async function stop(){
  await invoke('exit_app').catch(()=>{});await expect.poll(()=>child.exitCode).toBe(0);await browser?.close().catch(()=>{});browser=undefined;page=undefined;
 }
