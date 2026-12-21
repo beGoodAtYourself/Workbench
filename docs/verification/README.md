@@ -2,6 +2,10 @@
 
 首版状态：2026-09-11 按用户要求提前归档。已完成检查与部分性能证据保留；剩余验收见 [待验收清单](deferred-tests.md)，继续按原计划延期。
 
+## 笔记和文本正文滚动条
+
+2026-12-21 的[滚动条验证和 1.0.0 安装包记录](editor-scrollbars.md)包含 WebView2 实拖数据、双窗格位置恢复结果、归档复检及 Windows x64 文件校验值。
+
 ## 四项变更归档复检
 
 2026-12-19 在 `2eebc2e` 上重新检查当前实现。文件夹和单篇笔记整理按完成状态归档。自启动和文本编辑按用户要求提前归档，分别见[自启动待验收清单](../../openspec/archive/2026-12-19-add-launch-at-startup/pending-acceptance.md)和[文本编辑待验收清单](../../openspec/archive/2026-12-19-add-text-editor-module/pending-acceptance.md)。
