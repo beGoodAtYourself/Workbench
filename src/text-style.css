@@ -31,7 +31,11 @@
 .text-pane-close svg{width:12px!important;height:12px!important}
 .text-editor-host{display:flex;flex:1;min-height:0;overflow:hidden;position:relative}
 .text-editor-host>.cm-editor{flex:1;min-width:0;height:100%;background:#fff;color:#293b2d;font-size:13px}
-.text-editor-host .cm-scroller{font-family:Consolas,"Cascadia Code","Microsoft YaHei",monospace;line-height:1.7;overflow:auto;scrollbar-width:thin;scrollbar-color:#c9d5c1 #f9fbf6}
+.text-editor-host .cm-scroller {
+ font-family: Consolas, "Cascadia Code", "Microsoft YaHei", monospace;
+ line-height: 1.7;
+ overflow: auto;
+}
 .text-editor-host .cm-content{padding:16px 0 45px;caret-color:#345d40}
 .text-editor-host .cm-line{padding:0 18px}
 .text-editor-host .cm-gutters{background:#f8faf4;color:#6b7961;border-right:1px solid #edf1e7;padding-right:5px}

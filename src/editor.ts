@@ -10,7 +10,15 @@ import type {Document} from './model';
 import {codeDescriptions,tokenHighlighter} from './code-languages';
 import {formatTransaction,type FormatAction,type FormatOptions} from './formatting';
 import {formatToolbar} from './format-toolbar';
-const memory=new WeakMap<Document,EditorState>();
+
+interface SavedEditor {
+ state: EditorState;
+ top: number;
+ scrollTo: ReturnType<EditorView['scrollSnapshot']>;
+}
+
+const memory = new WeakMap<Document, SavedEditor>();
+
 export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,link:(href:string)=>void,save:()=>void,focus:()=>void){
  let disposed=false;
  let updateToolbar=()=>{};
@@ -21,7 +29,7 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
    EditorView.contentAttributes.of({'aria-label':basename(doc.path)+' 编辑器',spellcheck:'true'}),
    keymap.of([{key:'Mod-s',run:()=>{save();return true;}},{key:'Mod-b',run:()=>format('bold')},{key:'Mod-i',run:()=>format('italic')},...defaultKeymap,...historyKeymap,indentWithTab]),
    EditorView.updateListener.of(update=>{
-    doc.cursor=update.state.selection.main.head;memory.set(doc,update.state);
+    doc.cursor = update.state.selection.main.head;
     if(update.docChanged||update.selectionSet)updateToolbar();
     if (update.docChanged) {
      edit(update.state.doc.toString());
@@ -30,7 +38,6 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
        if (!disposed) {
         const next = state(view.state.doc.toString(), view.state.selection.main.head);
         view.setState(next);
-        memory.set(doc, next);
         updateToolbar();
        }
       });
@@ -52,9 +59,18 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
  function state(text:string,cursor=doc.cursor):EditorState{
   return EditorState.create({doc:text,selection:{anchor:Math.min(cursor,text.length)},extensions:extensions()});
  }
- const cached=memory.get(doc);
- const restored=cached&&cached.doc.toString()===doc.text?cached.update({effects:StateEffect.reconfigure.of(extensions())}).state:state(doc.text);
- const view=new EditorView({parent,state:restored});
+
+ const cached = memory.get(doc);
+ memory.delete(doc);
+ const saved = cached?.state.doc.toString() === doc.text ? cached : undefined;
+ const restored = saved
+  ? saved.state.update({effects: StateEffect.reconfigure.of(extensions())}).state
+  : state(doc.text);
+
+ // 快照保留首个可见行的像素偏移。显示模式已经滚动过时，优先使用新的位置。
+ const scrollTo = saved?.top === doc.scroll ? saved.scrollTo : undefined;
+ const view = new EditorView({parent, state: restored, scrollTo});
+
  function format(action:FormatAction,options?:FormatOptions){
   if(disposed)return false;
   const transaction=formatTransaction(view.state,action,options);
@@ -62,7 +78,14 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
   view.focus();return true;
  }
  const toolbar=formatToolbar(parent,view,format);updateToolbar=toolbar.update;
- requestAnimationFrame(()=>{if(!disposed)view.scrollDOM.scrollTop=doc.scroll;});
+ if (!scrollTo) {
+  requestAnimationFrame(() => {
+   if (!disposed) {
+    view.scrollDOM.scrollTop = doc.scroll;
+   }
+  });
+ }
+
  return {view,
  insertLink(text: string, x: number, y: number) {
   if (disposed) {
@@ -73,5 +96,18 @@ export function editor(parent:HTMLElement,doc:Document,edit:(text:string)=>void,
   view.focus();
  },
  goTo(position:number){view.dispatch({selection:{anchor:position},effects:EditorView.scrollIntoView(position,{y:'start'})});view.focus();},
- destroy(){disposed=true;toolbar.destroy();doc.cursor=view.state.selection.main.head;doc.scroll=view.scrollDOM.scrollTop;memory.set(doc,view.state);view.destroy();}};
+
+ destroy() {
+  disposed = true;
+  toolbar.destroy();
+  doc.cursor = view.state.selection.main.head;
+  doc.scroll = view.scrollDOM.scrollTop;
+  memory.set(doc, {
+   state: view.state,
+   top: doc.scroll,
+   scrollTo: view.scrollSnapshot()
+  });
+  view.destroy();
+ }
+ };
 }
