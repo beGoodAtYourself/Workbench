@@ -6,6 +6,8 @@
 
 ## 当前状态
 
+2026-12-21 已归档[笔记和文本正文滚动条](archive/2026-12-21-add-draggable-editor-scrollbars/proposal.md)。[笔记 EDIT-07](specs/markdown-editor.md) 和[文本 TEXT-10](specs/text-editor.md) 规定正文超出一屏时可直接拖动右侧滑块，并排视图独立滚动。Windows x64 版本已更新至 1.0.0，详见[复检与安装包记录](../docs/verification/editor-scrollbars.md)。
+
 2026-12-19 已归档全部四项剩余变更。文件夹和单篇笔记整理已完成验收。自启动和文本编辑按用户要求提前归档，分别保留 [8 项](archive/2026-12-19-add-launch-at-startup/pending-acceptance.md)和 [10 项](archive/2026-12-19-add-text-editor-module/pending-acceptance.md)未勾选记录。合并后的要求见[正式规格](specs/)，本次自动化结果见[归档复检](../docs/verification/README.md#四项变更归档复检)。
 
 ## 实施与归档记录
